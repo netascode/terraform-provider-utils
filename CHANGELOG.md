@@ -1,3 +1,7 @@
+## Unreleased
+
+- Order keys of list items in `yaml_encode` output: the first present of `id`, `order`, `sequence`, `seq`, `sequence_number`, `sequence_id`, `name`, `number`, `ip`, `address`, `prefix` and `vrf` comes first, and items of a `devices` list start with `name`, `url`, `managed`, `configuration` and `cli_templates`. All other keys remain sorted alphabetically
+
 ## 2.4.0
 
 - Add the IP network template functions `cidrhost`, `cidrnetmask`, `cidrsubnet` and `cidrsubnets`, which work like the Terraform functions of the same name, and `cidrcontains`, which works like the OpenTofu function, to `render_meraki_model` and `render_device_configs` (model, file and CLI templates and template instances). Unlike Terraform, inputs outside the address space of the prefix (host numbers or subnet numbers that do not fit, negative `newbits` or `netnum`, `newbits` too large for the address) are reported as errors instead of returning addresses outside the prefix or panicking, IPv4-mapped IPv6 prefixes are supported in `cidrhost`, and `cidrsubnets` can allocate subnets at the start of the address space (`0.0.0.0`)

@@ -109,37 +109,89 @@ func (m *OrderedMap) ToMap() map[string]any {
 	return result
 }
 
+// deviceKeyOrder is the leading key order of the maps in a "devices" list when
+// sorting the keys of a map[string]any in toMapSlice.
+var deviceKeyOrder = []string{"name", "url", "managed", "configuration", "cli_templates"}
+
+// listItemLeadingKeys are the candidates for the leading key of a map that is a
+// list element (the first one present goes first). These are the keys commonly
+// used as primary key of list items in the data models. vrf goes last, as items
+// keyed by ip or prefix may also have a vrf attribute.
+var listItemLeadingKeys = []string{
+	"id", "order", "sequence", "seq", "sequence_number", "sequence_id",
+	"name", "number", "ip", "address", "prefix", "vrf",
+}
+
+// sortedMapKeys returns the keys of a map[string]any in encoding order: keys
+// are sorted alphabetically, except for maps that are list elements, where a
+// leading key goes first: for the items of a "devices" list the keys of
+// deviceKeyOrder (if present), otherwise the first of listItemLeadingKeys that
+// is present.
+func sortedMapKeys(val map[string]any, parentKey string, inList bool) []string {
+	var leading []string
+	if inList {
+		if parentKey == "devices" {
+			for _, k := range deviceKeyOrder {
+				if _, ok := val[k]; ok {
+					leading = append(leading, k)
+				}
+			}
+		}
+		if len(leading) == 0 {
+			for _, k := range listItemLeadingKeys {
+				if _, ok := val[k]; ok {
+					leading = append(leading, k)
+					break
+				}
+			}
+		}
+	}
+	isLeading := make(map[string]bool, len(leading))
+	for _, k := range leading {
+		isLeading[k] = true
+	}
+	rest := make([]string, 0, len(val))
+	for k := range val {
+		if !isLeading[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	return append(leading, rest...)
+}
+
 // toMapSlice recursively converts a value to goccy/go-yaml MapSlice representation.
-// *OrderedMap → MapSlice, map[string]any → MapSlice, []any elements are recursively converted, other types pass through.
+// *OrderedMap → MapSlice (source order), map[string]any → MapSlice (see sortedMapKeys), []any elements are recursively converted, other types pass through.
 func toMapSlice(v any) any {
+	return toMapSliceIn(v, "", false)
+}
+
+// toMapSliceIn is toMapSlice with the key of the parent map entry (if any) and
+// whether v is an element of a list.
+func toMapSliceIn(v any, parentKey string, inList bool) any {
 	switch val := v.(type) {
 	case *OrderedMap:
 		ms := make(goyaml.MapSlice, 0, val.Len())
 		for _, e := range val.entries {
 			ms = append(ms, goyaml.MapItem{
 				Key:   e.Key,
-				Value: toMapSlice(e.Value),
+				Value: toMapSliceIn(e.Value, e.Key, false),
 			})
 		}
 		return ms
 	case map[string]any:
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
 		ms := make(goyaml.MapSlice, 0, len(val))
-		for _, k := range keys {
+		for _, k := range sortedMapKeys(val, parentKey, inList) {
 			ms = append(ms, goyaml.MapItem{
 				Key:   k,
-				Value: toMapSlice(val[k]),
+				Value: toMapSliceIn(val[k], k, false),
 			})
 		}
 		return ms
 	case []any:
 		result := make([]any, len(val))
 		for i, item := range val {
-			result[i] = toMapSlice(item)
+			result[i] = toMapSliceIn(item, parentKey, true)
 		}
 		return result
 	default:
