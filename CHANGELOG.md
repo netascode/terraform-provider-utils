@@ -1,4 +1,4 @@
-## Unreleased
+## 2.5.0
 
 - Order keys of list items in `yaml_encode` output: the first present of `id`, `order`, `sequence`, `seq`, `sequence_number`, `sequence_id`, `name`, `number`, `ip`, `address`, `prefix` and `vrf` comes first, and items of a `devices` list start with `name`, `url`, `managed`, `configuration` and `cli_templates`. All other keys remain sorted alphabetically
 
