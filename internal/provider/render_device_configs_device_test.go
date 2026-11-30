@@ -255,7 +255,11 @@ nxos:
 		t.Errorf("GLOBAL converted %d times, want 1", rctx.globalCtyConversions)
 	}
 	for _, d := range rctx.devices {
-		if _, ok := buildDeviceVariables(rctx, d.(map[string]any))["DEVICE"]; ok {
+		vars, err := buildDeviceVariables(rctx, d.(map[string]any))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := vars["DEVICE"]; ok {
 			t.Error("buildDeviceVariables must not include DEVICE (it is added as a cty value)")
 		}
 	}

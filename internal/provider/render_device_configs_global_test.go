@@ -119,7 +119,11 @@ func TestRenderDeviceConfigs_GlobalConvertedOnce(t *testing.T) {
 		t.Errorf("GLOBAL converted %d times for 3 devices in overlapping groups, want 1", rctx.globalCtyConversions)
 	}
 	for _, d := range rctx.devices {
-		if _, ok := buildDeviceVariables(rctx, d.(map[string]any))["GLOBAL"]; ok {
+		vars, err := buildDeviceVariables(rctx, d.(map[string]any))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := vars["GLOBAL"]; ok {
 			t.Error("buildDeviceVariables must not include GLOBAL (it is added as a converted cty value)")
 		}
 	}

@@ -321,12 +321,22 @@ func evaluateMerakiVariables(vars map[string]any, cache merakiExpressionCache, r
 	if resolve {
 		marked = resolveMerakiVariableTags(marked).(map[string]any)
 	}
-	e := &merakiEvaluator{root: marked, cache: cache}
-	e.evaluate(nil)
-	if len(e.errs) > 0 {
-		return nil, true, errors.Join(e.errs...)
+	if err := evaluateMarkedMerakiVariables(marked, cache); err != nil {
+		return nil, true, err
 	}
 	return marked, true, nil
+}
+
+// evaluateMarkedMerakiVariables evaluates the marked expressions and deferred
+// merges within vars in place (see evaluateMerakiVariables). Values that are
+// not marked are not evaluated, also if they contain `${` or `%{`.
+func evaluateMarkedMerakiVariables(vars map[string]any, cache merakiExpressionCache) error {
+	e := &merakiEvaluator{root: vars, cache: cache}
+	e.evaluate(nil)
+	if len(e.errs) > 0 {
+		return errors.Join(e.errs...)
+	}
+	return nil
 }
 
 // merakiEvaluator evaluates the marked expressions and deferred merges of a
@@ -563,7 +573,7 @@ func mergeMerakiLayer(acc, layer any, path []any) (any, error) {
 	accMap, accIsMap := normalizeToMapStringAny(acc)
 	layerMap, layerIsMap := normalizeToMapStringAny(layer)
 	if accIsMap && layerIsMap {
-		merged, err := mergeMerakiVariablesMode(accMap, layerMap, formatMerakiVariablePath(path), true)
+		merged, err := mergeVariablesMode(accMap, layerMap, formatMerakiVariablePath(path), markedComputed)
 		if err != nil {
 			return nil, fmt.Errorf("variable %q: %w", formatMerakiVariablePath(path), err)
 		}
