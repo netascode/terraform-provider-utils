@@ -202,7 +202,7 @@ meraki:
 		t.Errorf("own.address: expected network variable, got %v", got)
 	}
 	if got := own["notes"]; got != "floor 1" {
-		t.Errorf("own.notes: expected device template default (not the network template default), got %v", got)
+		t.Errorf("own.notes: expected device template default (above the network template default), got %v", got)
 	}
 	if got := own["tags"]; !reflect.DeepEqual(got, []any{"device-role", "own"}) {
 		t.Errorf("own.tags: expected device variable to win and lists merged, got %#v", got)
@@ -1054,8 +1054,8 @@ meraki:
 	devices := getSliceVal(net, "devices")
 	d1 := toMapStringAny(devices[0])
 	// Device templates see the defaults of their family (the child ap
-	// overrides rack of its parent dev-base, also where dev-base uses it), not
-	// the network template defaults
+	// overrides rack of its parent dev-base, also where dev-base uses it),
+	// above the network template defaults
 	if got := d1["notes"]; got != "device-default/r1/0" {
 		t.Errorf("d1.notes: got %v", got)
 	}
@@ -1158,6 +1158,134 @@ meraki:
 	}
 }
 
+// Templates combined by a common child see each other's defaults (they belong
+// to the same family), templates applied independently do not.
+func TestRenderMerakiModel_SiblingTemplateDefaults(t *testing.T) {
+	model := mustYamlModel(t, `
+meraki:
+  templates:
+    networks:
+      - name: addressing
+        type: model
+        variables:
+          addressing:
+            prefix: '${format("10.%d", site)}'
+      - name: inventory
+        type: model
+        variables:
+          gateway: ${addressing.prefix}.0.1
+        configuration:
+          notes: ${gateway}
+      - name: branch
+        type: model
+        templates: [addressing, inventory]
+      - name: standalone
+        type: model
+        configuration:
+          time_zone: '${try(addressing.prefix, "none")}'
+  domains:
+    - name: EMEA
+      organizations:
+        - name: Org1
+          networks:
+            - name: Net1
+              templates: [branch, standalone]
+              variables:
+                site: 21
+`)
+	result, err := renderMerakiModel(model, nil, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	net := firstNetwork(t, result)
+	if got := net["notes"]; got != "10.21.0.1" {
+		t.Errorf("notes: expected the sibling's default, got %v", got)
+	}
+	if got := net["time_zone"]; got != "none" {
+		t.Errorf("time_zone: expected an independently applied template not to see it, got %v", got)
+	}
+}
+
+// Device templates see the defaults of the network's templates, below their
+// own defaults and the network and device variables.
+func TestRenderMerakiModel_DeviceTemplatesSeeNetworkTemplateDefaults(t *testing.T) {
+	model := mustYamlModel(t, `
+meraki:
+  templates:
+    networks:
+      - name: setup
+        type: model
+        variables:
+          network:
+            tags: [ubac]
+          floor: network-template
+          rack: network-template
+          room: network-template
+    devices:
+      - name: base
+        type: model
+        variables:
+          rack: device-template
+          room: device-template
+        configuration:
+          tags: ${network.tags}
+          notes: ${floor}/${rack}/${room}
+  domains:
+    - name: EMEA
+      organizations:
+        - name: Org1
+          networks:
+            - name: Net1
+              templates: [setup]
+              variables:
+                room: network
+              devices:
+                - name: d1
+                  templates: [base]
+`)
+	result, err := renderMerakiModel(model, nil, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	d1 := toMapStringAny(getSliceVal(firstNetwork(t, result), "devices")[0])
+	if got := d1["tags"]; !reflect.DeepEqual(got, []any{"ubac"}) {
+		t.Errorf("tags: expected the network template default, got %#v", got)
+	}
+	if got := d1["notes"]; got != "network-template/device-template/network" {
+		t.Errorf("notes: got %v", got)
+	}
+
+	// Conflicting defaults name the templates
+	model = mustYamlModel(t, `
+meraki:
+  templates:
+    networks:
+      - name: setup
+        type: model
+        variables:
+          floor: [1]
+    devices:
+      - name: base
+        type: model
+        variables:
+          floor: {a: 1}
+        configuration:
+          notes: x
+  domains:
+    - name: EMEA
+      organizations:
+        - name: Org1
+          networks:
+            - name: Net1
+              templates: [setup]
+              devices:
+                - name: d1
+                  templates: [base]
+`)
+	_, err = renderMerakiModel(model, nil, false)
+	assertErrorContains(t, err, `network template defaults ("setup") vs defaults of device template "base"`)
+}
+
 func TestRenderMerakiModel_DeepMergedDeviceVariables(t *testing.T) {
 	model := mustYamlModel(t, `
 meraki:
@@ -1204,9 +1332,8 @@ meraki:
 	net := firstNetwork(t, result)
 	devices := getSliceVal(net, "devices")
 	d1 := toMapStringAny(devices[0])
-	// Precedence per key: device template default < network variable < device
-	// variable; the network template defaults (mtu 9000) are not visible to
-	// device templates
+	// Precedence per key: network template default (mtu 9000) < device template
+	// default < network variable < device variable
 	if got := d1["notes"]; got != "20/511/1500" {
 		t.Errorf("d1.notes: got %v", got)
 	}
@@ -1711,9 +1838,9 @@ meraki:
 		t.Errorf("variables: expected none, got %#v", v)
 	}
 	d1 := toMapStringAny(getSliceVal(net, "devices")[0])
-	// Neither the network template default nor the variables within the
-	// configuration of the device template are visible
-	if got := d1["notes"]; got != "dev none" {
+	// The network template default is visible, the variables within the
+	// configuration of the device template are not
+	if got := d1["notes"]; got != "dev from-variables" {
 		t.Errorf("d1.notes: got %v", got)
 	}
 	if got := getStringSlice(d1, "templates"); !reflect.DeepEqual(got, []string{"dev"}) {

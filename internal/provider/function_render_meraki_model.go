@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,10 +67,12 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"`templates` and `variables` within the `configuration` of a template (or the content of a file template) are ignored, " +
 			"use the `templates` and `variables` attributes of the template instead.\n\n" +
 			"A template can define default values for template variables in its own `variables` attribute. They are only visible to the " +
-			"template's family among the applied templates: the template itself, the templates it inherits from and the templates inheriting " +
-			"from it, whose default variables are merged in application order, so that a template overrides the defaults of its parents, " +
-			"also where the parents use them. Unrelated templates do not see each other's defaults (a parent shared by two applied templates " +
-			"sees the defaults of both, the later one taking precedence), and device templates do not see the defaults of network templates. " +
+			"template's family among the applied templates: the templates it is combined with by inheritance, i.e. every template that the " +
+			"template, or a template inheriting from it, inherits from (its parents, the templates inheriting from it and their other parents), " +
+			"whose default variables are merged in application order, so that a template overrides the defaults of its parents, " +
+			"also where the parents use them, and templates combined by a common child see each other's defaults. Templates applied " +
+			"independently do not see each other's defaults (a parent shared by two applied templates sees the families of both). " +
+			"Device templates also see the default variables of the network's templates, below their own. " +
 			"Template defaults are deep merged below the evaluated network and device `variables` and are not part of the rendered `variables`.\n\n" +
 			"Variable values (template defaults, network and device `variables`, also nested within maps and lists) can be computed " +
 			"from other variables: a string value containing a template interpolation (`${...}`) or directive (`%{...}`) is evaluated " +
@@ -99,7 +102,8 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"(map, list or scalar) at every level, or an error naming the conflicting variables is returned.\n\n" +
 			"The following variables are available in templates, in increasing order of precedence:\n\n" +
 			"- Network templates: the default variables of the template's family and the network's `variables`.\n" +
-			"- Device templates: the default variables of the template's family, the network's `variables` and the device's `variables`.\n\n" +
+			"- Device templates: the default variables of the network's templates, the default variables of the template's family, the network's " +
+			"`variables` and the device's `variables`.\n\n" +
 			"The `variables` of a rendered network are its own (evaluated) `variables`, without template defaults. The `variables` of a " +
 			"rendered device are its own (evaluated) `variables`, plus the network `variables` whose evaluated value differs for the device, " +
 			"so that the variables used for the device templates are the rendered network `variables` deep merged with the rendered device " +
@@ -483,30 +487,31 @@ func (s *merakiTemplateSet) expand(names []string) (*merakiExpansion, error) {
 	return e, nil
 }
 
-// family returns the family of a template among the applied templates (in
-// application order): the template itself, the templates it inherits from and
-// the templates inheriting from it, in application order. A template sees the
-// default variables of its family, so that a template overrides the defaults
-// of its parents also where they are used by the parents, while unrelated
-// templates do not see each other's defaults. The precedence lists of the
-// applied templates are known, as they were expanded before.
+// family returns the family of a template among the applied templates, in
+// application order: the templates it is combined with by inheritance, i.e.
+// the precedence lists of the applied templates that contain it (itself and
+// the templates inheriting from it). These are its parents, the templates
+// inheriting from it and their other parents. A template sees the default
+// variables of its family, so that a template overrides the defaults of its
+// parents also where they are used by the parents, and templates combined by a
+// common child (mixins) see each other's defaults, while templates applied
+// independently do not. The precedence lists of the applied templates are
+// known, as they were expanded before.
 func (s *merakiTemplateSet) family(name string, applied []string) []string {
-	ancestors := make(map[string]bool)
-	for _, a := range s.precedence[name] {
-		ancestors[a] = true
+	// The templates composed with name: those its descendants (itself
+	// included) inherit from, i.e. its ancestors, its descendants and the
+	// siblings a descendant inherits from as well
+	members := make(map[string]bool)
+	for _, other := range applied {
+		if slices.Contains(s.precedence[other], name) {
+			for _, a := range s.precedence[other] {
+				members[a] = true
+			}
+		}
 	}
 	var family []string
 	for _, other := range applied {
-		related := ancestors[other]
-		if !related {
-			for _, a := range s.precedence[other] {
-				if a == name {
-					related = true
-					break
-				}
-			}
-		}
-		if related {
+		if members[other] {
 			family = append(family, other)
 		}
 	}
@@ -887,6 +892,16 @@ func renderMerakiNetwork(rctx *merakiRenderContext, network map[string]any) (map
 		// Devices without own variables have the variables of the network
 		parent.shared.base = networkScopes.base
 	}
+	if names := getStringSlice(network, "templates"); len(names) > 0 {
+		expansion, err := rctx.networkTemplates.expand(names)
+		if err != nil {
+			return nil, err
+		}
+		if parent.defaults, err = rctx.networkTemplates.familyDefaults(expansion.templates); err != nil {
+			return nil, err
+		}
+		parent.templates = expansion.templates
+	}
 	for i, d := range devices {
 		device := toMapStringAny(d)
 		if device == nil {
@@ -922,6 +937,11 @@ type merakiParentVars struct {
 	// shared are the variables of the devices of the network without own
 	// variables, which are the same for all of them (see applyMerakiTemplates)
 	shared *merakiScopes
+	// defaults are the default variables of the network's templates (merged in
+	// application order), the lowest level of the variables of the device
+	// templates, and templates the network's templates, for error messages
+	defaults  map[string]any
+	templates []string
 }
 
 // applyMerakiTemplates renders the templates referenced by obj["templates"]
@@ -959,6 +979,7 @@ func applyMerakiTemplates(rctx *merakiRenderContext, obj map[string]any, set *me
 	}
 	scopes.rctx, scopes.set = rctx, set
 	scopes.levels = merakiVariableLevels(parent, own)
+	scopes.network, scopes.networkTemplates = parent.defaults, parent.templates
 	base, err := scopes.baseScope()
 	if err != nil {
 		return nil, nil, err
@@ -1101,6 +1122,10 @@ type merakiScopes struct {
 	levels   []merakiVariableLevel
 	base     *merakiScope
 	byFamily map[string]*merakiScope
+	// network are the default variables of the network's templates, below
+	// those of the device templates (see merakiParentVars)
+	network          map[string]any
+	networkTemplates []string
 }
 
 // baseScope returns the variables without template defaults.
@@ -1140,6 +1165,14 @@ func (s *merakiScopes) forTemplate(name string, family []string) (*merakiScope, 
 	defaults, err := s.set.familyDefaults(family)
 	if err != nil {
 		return nil, err
+	}
+	if len(s.network) > 0 {
+		// Device templates see the defaults of the network's templates below
+		// their own
+		if defaults, err = mergeMerakiVariables(s.network, defaults); err != nil {
+			return nil, fmt.Errorf("network template defaults (%s) vs defaults of device template %q: %w",
+				quoteJoin(s.networkTemplates), name, err)
+		}
 	}
 	base, err := s.baseScope()
 	if err != nil {
