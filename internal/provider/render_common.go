@@ -95,6 +95,12 @@ func maskSecrets(msg string, secrets []string) string {
 	return msg
 }
 
+// funcErrorText is the message of an error for a function error, without a
+// final period, which Terraform adds (e.g. after Yamale's "'x' is not a int.").
+func funcErrorText(err error) string {
+	return strings.TrimSuffix(err.Error(), ".")
+}
+
 // resolvedRenderError wraps an error of the render pass with resolved !env
 // variables, masking all resolved !env values of the model in its message, so
 // that secrets do not end up in Terraform output or logs.

@@ -19,6 +19,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -64,13 +65,18 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"are an error as well. Like other template errors, these errors only occur for templates that are used. " +
 			"`templates` and `variables` within the `configuration` of a template (or the content of a file template) are ignored, " +
 			"use the `templates` and `variables` attributes of the template instead.\n\n" +
-			"A template can define default values for template variables in its own `variables` attribute. The default variables of all " +
-			"applied templates (including inherited ones) are merged in application order, so that a template overrides the defaults " +
-			"of its parents and of templates applied before it.\n\n" +
+			"A template can define default values for template variables in its own `variables` attribute. They are only visible to the " +
+			"template's family among the applied templates: the template itself, the templates it inherits from and the templates inheriting " +
+			"from it, whose default variables are merged in application order, so that a template overrides the defaults of its parents, " +
+			"also where the parents use them. Unrelated templates do not see each other's defaults (a parent shared by two applied templates " +
+			"sees the defaults of both, the later one taking precedence), and device templates do not see the defaults of network templates. " +
+			"Template defaults are deep merged below the evaluated network and device `variables` and are not part of the rendered `variables`.\n\n" +
 			"Variable values (template defaults, network and device `variables`, also nested within maps and lists) can be computed " +
 			"from other variables: a string value containing a template interpolation (`${...}`) or directive (`%{...}`) is evaluated " +
-			"with the merged variables of the network or device before the templates are rendered, e.g. " +
-			"`infra_subnet: 10.${site_octet}.255.0/24` as a template default with `site_octet` defined by the network. " +
+			"before the templates are rendered. Network and device `variables` are evaluated without template defaults, so that an expression " +
+			"referring to a variable that only a template defines is an error (use `try()` for optional variables); template defaults are " +
+			"evaluated with the evaluated network and device `variables`, e.g. `infra_subnet: 10.${site_octet}.255.0/24` as a template default " +
+			"with `site_octet` defined by the network. " +
 			"As in model templates, a value consisting of a single interpolation keeps the type of its result, e.g. " +
 			"`ap_names: ${[for i, ap in aps : format(\"%s-AP-%02d\", site_prefix, i + 1)]}` is a list. " +
 			"Expressions can refer to other computed variables, also to other keys of the same map (`guest_ssid: ${wireless.corp_ssid}-Guest`, " +
@@ -92,17 +98,13 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"of a lower level (e.g. to unset a default) and is replaced by any value. A variable must otherwise be the same kind of value " +
 			"(map, list or scalar) at every level, or an error naming the conflicting variables is returned.\n\n" +
 			"The following variables are available in templates, in increasing order of precedence:\n\n" +
-			"- Network templates: the default variables of the applied network templates " +
-			"and the network's `variables`.\n" +
-			"- Device templates: the default variables of the network's templates, the default variables of the applied device templates, " +
-			"the network's `variables` and the device's `variables`.\n\n" +
-			"The `variables` of a rendered network include the default variables of its templates. The `variables` of a rendered device " +
-			"include the default variables of its templates that are not overridden by the network's `variables`, so that the variables " +
-			"used for the device templates are the rendered network `variables` deep merged with the rendered device `variables`. " +
-			"There are two exceptions, both caused by a device-level `null`: as `null` values are removed from the result, a variable " +
-			"that is `null` for a device (e.g. through a device template default) shows the value of the network instead; and if a device " +
-			"template default sets a map variable of the network template defaults to `null` and a network or device variable sets it to a " +
-			"map again, the merged variables also contain the keys of the network template default, which were not used.\n\n" +
+			"- Network templates: the default variables of the template's family and the network's `variables`.\n" +
+			"- Device templates: the default variables of the template's family, the network's `variables` and the device's `variables`.\n\n" +
+			"The `variables` of a rendered network are its own (evaluated) `variables`, without template defaults. The `variables` of a " +
+			"rendered device are its own (evaluated) `variables`, plus the network `variables` whose evaluated value differs for the device, " +
+			"so that the variables used for the device templates are the rendered network `variables` deep merged with the rendered device " +
+			"`variables`, with the template defaults below them. As `null` values are removed from the result, a variable that is `null` " +
+			"for a device shows the value of the network instead.\n\n" +
 			"Only template content is rendered, `${}` expressions in the regular configuration are left untouched. " +
 			"Returns an error if the same attribute is a different kind of value (map, list, or scalar) in a template and in the configuration.\n\n" +
 			"The result contains the rendered model with `!env` tags preserved (`raw`), the rendered model with `!env` tags resolved (`resolved`) " +
@@ -114,6 +116,16 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"use a tag for the whole value instead (e.g. an environment variable containing `Bearer ...`). " +
 			"The `meraki.templates` section is not included in the rendered model.\n\n" +
 			"~> This function is intended for use within the [Network as Code](https://netascode.cisco.com/) Terraform modules and is not intended for standalone use.\n\n" +
+			"## Variable Schema\n\n" +
+			"A template can declare the variables it uses in its `variable_schema` attribute, a map of one-line Yamale expressions " +
+			"(e.g. `vlan: int(min=1, max=4094)`) and of includes, maps referenced with `include('name')` for structured values, " +
+			"which are local to the schema. A template with a `variable_schema` may only reference the variables declared by itself and the " +
+			"templates it inherits from, also within `try()` (declare optional variables with `required=False`). Before the templates of a " +
+			"family are rendered, the variables they see (after computed variables are evaluated, with the family's default variables) are checked " +
+			"against the variables declared by the family: a template's declaration of a variable overrides those of its parents, also for " +
+			"the parents' content. Declared variables are required unless `required=False`, and their values must match the expressions. " +
+			"Unresolved `!env` tags are not checked. Templates without a `variable_schema` are not checked.\n\n" +
+			"Expressions use a subset of Yamale: the validators `str`, `int`, `num`, `bool`, `null`, `enum`, `regex`, `ip`, `mac`, `semver`, `list`, `map`, `any` and `include`, with the keywords `required` and `none`, `min` and `max`, `exclude`, `equals`, `starts_with`, `ends_with`, `matches`, `ignore_case`, `multiline` and `dotall` (`str`), `name` and the flags (`regex`), `key` (`map`), `version` (`ip`) and `strict` (`include`); other keywords (e.g. `description`) are ignored. Regular expressions only need to match at the start of a value. What the renderer cannot check is skipped, as `nac validate` checks it before: the values of `day`, `timestamp` and `subset` (whether they are required is still checked), and regular expressions Go cannot compile, e.g. with lookarounds or backreferences. Includes are maps of expressions and nested maps, and are strict: keys they do not declare are errors (unless included with `strict=False`). String values are converted to a declared `int`, `num` or `bool` (e.g. the value of an `!env` tag) and rendered converted.\n\n" +
 			"## Template Functions\n\n" +
 			"The following functions are available inside `${}` template expressions in model and file templates:\n\n" +
 			"**Numeric:** `abs`, `ceil`, `floor`, `log`, `max`, `min`, `parseint`, `pow`, `signum`, `sum`\n\n" +
@@ -178,14 +190,14 @@ func (r RenderMerakiModelFunction) Run(ctx context.Context, req function.RunRequ
 	// 1. Merge YAML strings, HCL model and defaults
 	model, defaults, err := mergeRenderInputs(yamlStrings, modelDynamic, defaultsYaml)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+funcErrorText(err)))
 		return
 	}
 
 	// 2. Extract file_templates from Dynamic
 	fileTemplates, err := extractFileTemplates(fileTemplatesDynamic)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+funcErrorText(err)))
 		return
 	}
 
@@ -193,12 +205,12 @@ func (r RenderMerakiModelFunction) Run(ctx context.Context, req function.RunRequ
 	// (so no secrets end up in the raw output), strip nulls
 	rawResult, err := renderMerakiModel(model, fileTemplates, false)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+funcErrorText(err)))
 		return
 	}
 	rawDynamic, err := convertNativeToDynamic(ctx, stripNulls(rawResult))
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting raw result: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting raw result: "+funcErrorText(err)))
 		return
 	}
 
@@ -210,30 +222,30 @@ func (r RenderMerakiModelFunction) Run(ctx context.Context, req function.RunRequ
 	if containsYamlTags(model) {
 		resolvedResult, err = renderMerakiModel(model, fileTemplates, true)
 		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+resolvedRenderError(err, model).Error()))
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+funcErrorText(resolvedRenderError(err, model))))
 			return
 		}
 	}
 	resolvedNative, err := resolveYamlTags(resolvedResult)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
 		return
 	}
 	resolvedDynamic, err := convertNativeToDynamic(ctx, stripNulls(resolvedNative))
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
 		return
 	}
 
 	// 6. Produce defaults output (resolve !env tags of user defaults, strip nulls)
 	resolvedDefaults, err := resolveYamlTags(defaults)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving defaults YAML tags: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving defaults YAML tags: "+funcErrorText(err)))
 		return
 	}
 	defaultsDynamic, err := convertNativeToDynamic(ctx, stripNulls(resolvedDefaults))
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting defaults: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting defaults: "+funcErrorText(err)))
 		return
 	}
 
@@ -339,6 +351,13 @@ type merakiTemplateSet struct {
 	// expansions memoizes expand by the referenced template names, as many
 	// networks or devices typically reference the same templates
 	expansions map[string]*merakiExpansion
+	// defaults memoizes familyDefaults by family
+	defaults map[string]*cachedVariables
+	// parsed and schemas memoize parsedSchema and schemaOf by template, and
+	// declarations familyDeclarations by family
+	parsed       map[string]*merakiSchema
+	schemas      map[string]*merakiSchema
+	declarations map[string]map[string]vsDeclaration
 }
 
 // merakiExpansion holds the templates to apply for the template references of
@@ -346,9 +365,8 @@ type merakiTemplateSet struct {
 type merakiExpansion struct {
 	// templates in application order (lowest precedence first)
 	templates []string
-	// defaultVars are the merged default variables of the templates; shared
-	// between networks or devices, so it must not be modified
-	defaultVars map[string]any
+	// families are the families of the templates (see family), by template
+	families map[string][]string
 }
 
 // indexMerakiTemplates builds a name -> template map. Inheritance and the
@@ -386,6 +404,7 @@ func indexMerakiTemplates(list []any) (*merakiTemplateSet, error) {
 		templates:  templates,
 		precedence: make(map[string][]string),
 		expansions: make(map[string]*merakiExpansion),
+		defaults:   make(map[string]*cachedVariables),
 	}, nil
 }
 
@@ -439,7 +458,7 @@ func withoutTemplateAttributes(config map[string]any) (map[string]any, bool) {
 }
 
 // expand returns the templates to apply for the given template references
-// (later references taking precedence) and their merged default variables.
+// (later references taking precedence).
 // Inherited templates are included and every template is applied once, in an
 // order that preserves both the order of the references and the order of the
 // parents of every template, with parents applied before the templates
@@ -456,13 +475,56 @@ func (s *merakiTemplateSet) expand(names []string) (*merakiExpansion, error) {
 		return nil, err
 	}
 	order := reversedStrings(precedence)
-	defaultVars, err := s.defaultVariables(order)
-	if err != nil {
-		return nil, err
+	e := &merakiExpansion{templates: order, families: make(map[string][]string, len(order))}
+	for _, name := range order {
+		e.families[name] = s.family(name, order)
 	}
-	e := &merakiExpansion{templates: order, defaultVars: defaultVars}
 	s.expansions[key] = e
 	return e, nil
+}
+
+// family returns the family of a template among the applied templates (in
+// application order): the template itself, the templates it inherits from and
+// the templates inheriting from it, in application order. A template sees the
+// default variables of its family, so that a template overrides the defaults
+// of its parents also where they are used by the parents, while unrelated
+// templates do not see each other's defaults. The precedence lists of the
+// applied templates are known, as they were expanded before.
+func (s *merakiTemplateSet) family(name string, applied []string) []string {
+	ancestors := make(map[string]bool)
+	for _, a := range s.precedence[name] {
+		ancestors[a] = true
+	}
+	var family []string
+	for _, other := range applied {
+		related := ancestors[other]
+		if !related {
+			for _, a := range s.precedence[other] {
+				if a == name {
+					related = true
+					break
+				}
+			}
+		}
+		if related {
+			family = append(family, other)
+		}
+	}
+	return family
+}
+
+// familyDefaults returns the default variables of a template family: the
+// default variables of its templates merged in application order, so that a
+// template overrides the defaults of its parents. The result is memoized and
+// shared, so it must not be modified.
+func (s *merakiTemplateSet) familyDefaults(family []string) (map[string]any, error) {
+	key := strings.Join(family, "\x00")
+	if c, ok := s.defaults[key]; ok {
+		return c.vars, c.err
+	}
+	vars, err := s.defaultVariables(family)
+	s.defaults[key] = &cachedVariables{vars: vars, err: err}
+	return vars, err
 }
 
 // precedenceOf returns the precedence list of the named template (see
@@ -608,8 +670,8 @@ func (s *merakiTemplateSet) defaultVariables(names []string) (map[string]any, er
 // overlay, otherwise an error listing all conflicting variables is returned,
 // like for conflicting attributes of template configurations. This also keeps
 // the rendered network and device variables consistent with the variables used
-// for rendering (see merakiVariablesNotOverridden), except where a device-level
-// null hides a network-level value (see the function description). null is
+// for rendering, except where a device-level null hides a network-level value
+// (see the function description). null is
 // compatible with every kind: it replaces a value (e.g. to unset a default) and
 // is replaced.
 //
@@ -625,17 +687,45 @@ func (s *merakiTemplateSet) defaultVariables(names []string) (map[string]any, er
 //
 // Neither input is modified; the result may share unmodified values with them.
 func mergeMerakiVariables(base, overlay map[string]any) (map[string]any, error) {
-	return mergeMerakiVariablesMode(base, overlay, "", false)
+	return mergeVariablesMode(base, overlay, "", unmarkedComputed)
 }
 
-// mergeMerakiVariablesMode is mergeMerakiVariables, with marked set when
-// merging variables whose expressions are marked (see markMerakiVariables), so
-// that only marked expressions are computed values and not strings containing
-// `${` (e.g. evaluated values or resolved !env tags). path prefixes the
-// variable names in errors.
-func mergeMerakiVariablesMode(base, overlay map[string]any, path string, marked bool) (map[string]any, error) {
+// mergeVariables returns overlay deep merged onto base with the rules of
+// mergeMerakiVariables, without computed values: strings containing `${` are
+// plain scalars. It merges the variables of the device models, whose variable
+// values are not evaluated before rendering.
+func mergeVariables(base, overlay map[string]any) (map[string]any, error) {
+	return mergeVariablesMode(base, overlay, "", noComputed)
+}
+
+// computedMode selects the values that are computed when merging variables.
+type computedMode int
+
+const (
+	// noComputed: no value is computed (device models)
+	noComputed computedMode = iota
+	// unmarkedComputed: deferred merges, marked expressions and strings
+	// containing `${` or `%{` are computed (Meraki variables as written)
+	unmarkedComputed
+	// markedComputed: only deferred merges and marked expressions are computed
+	// (see markMerakiVariables), not strings containing `${` (e.g. evaluated
+	// values or resolved !env tags)
+	markedComputed
+)
+
+// computed reports whether v is a computed value in the mode.
+func (m computedMode) computed(v any) bool {
+	if m == noComputed {
+		return false
+	}
+	return isMerakiComputed(v, m == markedComputed)
+}
+
+// mergeVariablesMode is mergeMerakiVariables with the given computed mode.
+// path prefixes the variable names in errors.
+func mergeVariablesMode(base, overlay map[string]any, path string, mode computedMode) (map[string]any, error) {
 	var conflicts []string
-	result := mergeMerakiVariablesAt(base, overlay, path, &conflicts, marked)
+	result := mergeVariablesAt(base, overlay, path, &conflicts, mode)
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
 		return nil, fmt.Errorf("conflicting types for %s", strings.Join(conflicts, ", "))
@@ -643,7 +733,7 @@ func mergeMerakiVariablesMode(base, overlay map[string]any, path string, marked 
 	return result, nil
 }
 
-func mergeMerakiVariablesAt(base, overlay map[string]any, path string, conflicts *[]string, marked bool) map[string]any {
+func mergeVariablesAt(base, overlay map[string]any, path string, conflicts *[]string, mode computedMode) map[string]any {
 	result := make(map[string]any, len(base)+len(overlay))
 	for k, v := range base {
 		result[k] = v
@@ -654,8 +744,7 @@ func mergeMerakiVariablesAt(base, overlay map[string]any, path string, conflicts
 			result[k] = v
 			continue
 		}
-		childPath := conflictPath(path, k)
-		baseComputed, overlayComputed := isMerakiComputed(b, marked), isMerakiComputed(v, marked)
+		baseComputed, overlayComputed := mode.computed(b), mode.computed(v)
 		baseMap, baseIsMap := normalizeToMapStringAny(b)
 		overlayMap, overlayIsMap := normalizeToMapStringAny(v)
 		switch {
@@ -674,41 +763,14 @@ func mergeMerakiVariablesAt(base, overlay map[string]any, path string, conflicts
 			}
 			continue
 		case baseIsMap && overlayIsMap:
-			result[k] = mergeMerakiVariablesAt(baseMap, overlayMap, childPath, conflicts, marked)
+			result[k] = mergeVariablesAt(baseMap, overlayMap, conflictPath(path, k), conflicts, mode)
 			continue
 		}
 		if baseKind, overlayKind := shapeLabel(b), shapeLabel(v); baseKind != overlayKind {
-			*conflicts = append(*conflicts, fmt.Sprintf("variable %q (%s vs %s)", childPath, baseKind, overlayKind))
+			*conflicts = append(*conflicts, fmt.Sprintf("variable %q (%s vs %s)", conflictPath(path, k), baseKind, overlayKind))
 			continue
 		}
 		result[k] = v
-	}
-	return result
-}
-
-// merakiVariablesNotOverridden returns the parts of defaults that own does not
-// override: keys missing in own and, for maps in both, recursively the keys
-// missing in the map of own. Merging the result onto own (see
-// mergeMerakiVariables) gives the same values as merging own onto defaults.
-func merakiVariablesNotOverridden(defaults, own map[string]any) map[string]any {
-	result := make(map[string]any, len(defaults))
-	for k, v := range defaults {
-		ownValue, overridden := own[k]
-		if !overridden {
-			result[k] = v
-			continue
-		}
-		defaultMap, ok := normalizeToMapStringAny(v)
-		if !ok {
-			continue
-		}
-		ownMap, ok := normalizeToMapStringAny(ownValue)
-		if !ok {
-			continue
-		}
-		if rest := merakiVariablesNotOverridden(defaultMap, ownMap); len(rest) > 0 {
-			result[k] = rest
-		}
 	}
 	return result
 }
@@ -796,13 +858,13 @@ func renderMerakiOrganization(rctx *merakiRenderContext, org map[string]any) (ma
 
 func renderMerakiNetwork(rctx *merakiRenderContext, network map[string]any) (map[string]any, error) {
 	// 1. Apply network templates with template default variables + network variables
-	rendered, networkExpansion, err := applyMerakiTemplates(rctx, network, rctx.networkTemplates, merakiParentVars{})
+	rendered, networkScopes, err := applyMerakiTemplates(rctx, network, rctx.networkTemplates, merakiParentVars{})
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. Apply device templates with network template default variables +
-	// device template default variables + network variables + device variables
+	// 2. Apply device templates with device template default variables +
+	// network variables + device variables
 	devices, ok := rendered["devices"].([]any)
 	if !ok {
 		return rendered, nil
@@ -819,10 +881,11 @@ func renderMerakiNetwork(rctx *merakiRenderContext, network map[string]any) (map
 		device:   true,
 		own:      getMapVal(network, "variables"),
 		rendered: renderedVars,
-		scopes:   make(map[string]*merakiScope),
+		shared:   &merakiScopes{},
 	}
-	if networkExpansion != nil {
-		parent.templates, parent.defaults = networkExpansion.templates, networkExpansion.defaultVars
+	if networkScopes != nil {
+		// Devices without own variables have the variables of the network
+		parent.shared.base = networkScopes.base
 	}
 	for i, d := range devices {
 		device := toMapStringAny(d)
@@ -851,75 +914,80 @@ func merakiDeviceName(device map[string]any) string {
 type merakiParentVars struct {
 	// device is set when rendering the templates of a device of the network
 	device bool
-	// templates are the applied templates of the network, for error messages
-	templates []string
-	// defaults are the default variables of the network's templates, with a
-	// lower precedence than the default variables of the device's templates
-	defaults map[string]any
 	// own are the network's own variables, with a higher precedence than the
 	// default variables of the device's templates
 	own map[string]any
 	// rendered are the rendered (evaluated) variables of the network
 	rendered map[string]any
-	// scopes caches the variables of the devices of the network without own
-	// variables, by their template references (see applyMerakiTemplates)
-	scopes map[string]*merakiScope
+	// shared are the variables of the devices of the network without own
+	// variables, which are the same for all of them (see applyMerakiTemplates)
+	shared *merakiScopes
 }
 
 // applyMerakiTemplates renders the templates referenced by obj["templates"]
 // (expanded into their inheritance chains), merges them in order and merges obj
-// on top. Templates are rendered with the default variables of the parent's
-// templates, the default variables of the applied templates, the parent's own
-// variables and the variables of obj, in increasing order of precedence. The
-// default variables of the applied templates that are not overridden by the
-// parent's own variables are added to the variables of the result, so that the
-// variables used for rendering are always the rendered variables of the parent
-// (if any) merged with the rendered variables of obj. Variable expressions are
+// on top. Every template is rendered with its default variables (see
+// merakiTemplateSet.templateDefaults), the parent's own variables and the
+// variables of obj, in increasing order of precedence; the default variables of
+// a template are only visible to that template. Variable expressions are
 // evaluated with the merged variables before the templates are rendered (see
-// evaluateMerakiVariables), and the rendered variables contain the evaluated
-// values. The result is a new plain map, obj is not modified. The default
-// variables of the applied templates are returned as well; they must not be
-// modified. obj is returned as is if it neither references templates nor
-// contains variable expressions.
-func applyMerakiTemplates(rctx *merakiRenderContext, obj map[string]any, set *merakiTemplateSet, parent merakiParentVars) (map[string]any, *merakiExpansion, error) {
+// evaluateMerakiVariables). The variables of the result are the variables of
+// obj, evaluated with the variables of the parent (see merakiRenderedVariables).
+// The result is a new plain map, obj is not modified. The variables of obj are
+// returned as well; they must not be modified. obj is returned as is if it
+// neither references templates nor contains variable expressions.
+func applyMerakiTemplates(rctx *merakiRenderContext, obj map[string]any, set *merakiTemplateSet, parent merakiParentVars) (map[string]any, *merakiScopes, error) {
 	templateNames := getStringSlice(obj, "templates")
 	own := getMapVal(obj, "variables")
 	if len(templateNames) == 0 && !merakiVariablesHaveExpressions(own) {
 		return deepCopy(obj).(map[string]any), nil, nil
 	}
-	var expansion *merakiExpansion
 	var expanded []string
-	var defaultVars map[string]any
+	var families map[string][]string
 	if len(templateNames) > 0 {
-		var err error
-		if expansion, err = set.expand(templateNames); err != nil {
+		expansion, err := set.expand(templateNames)
+		if err != nil {
 			return nil, nil, err
 		}
-		expanded, defaultVars = expansion.templates, expansion.defaultVars
+		expanded, families = expansion.templates, expansion.families
 	}
-	// Devices of a network without own variables that reference the same
-	// templates use the same variables, which are therefore evaluated and
-	// converted once per network
-	var scope *merakiScope
-	scopeKey := ""
-	cacheable := parent.scopes != nil && len(own) == 0
-	if cacheable {
-		scopeKey = strings.Join(templateNames, "\x00")
-		scope = parent.scopes[scopeKey]
+	// Devices of a network without own variables use the same variables, which
+	// are therefore evaluated and converted once per network (and template)
+	scopes := parent.shared
+	if scopes == nil || len(own) > 0 {
+		scopes = &merakiScopes{}
 	}
-	if scope == nil {
-		var err error
-		if scope, err = merakiScopeVariables(rctx, parent, expanded, defaultVars, own); err != nil {
-			return nil, nil, err
+	scopes.rctx, scopes.set = rctx, set
+	scopes.levels = merakiVariableLevels(parent, own)
+	base, err := scopes.baseScope()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// The variables of every template are evaluated and checked first, so that
+	// schema errors are reported (all of them, each once) before a template
+	// fails on the same variables
+	templateScopes := make(map[string]*merakiScope, len(expanded))
+	var problems []error
+	seen := make(map[string]bool)
+	for _, name := range expanded {
+		scope, err := scopes.forTemplate(name, families[name])
+		if err != nil {
+			if !seen[err.Error()] {
+				seen[err.Error()] = true
+				problems = append(problems, err)
+			}
+			continue
 		}
-		if cacheable {
-			parent.scopes[scopeKey] = scope
-		}
+		templateScopes[name] = scope
 	}
-	evaluated, computed, vars := scope.evaluated, scope.computed, scope.vars
+	if len(problems) > 0 {
+		return nil, nil, errors.Join(problems...)
+	}
 
 	merged := make(map[string]any)
 	for _, name := range expanded {
+		vars := templateScopes[name].vars
 		tmpl := set.templates[name]
 		var rendered map[string]any
 		switch getStringVal(tmpl, "type", "") {
@@ -965,73 +1033,263 @@ func applyMerakiTemplates(rctx *merakiRenderContext, obj map[string]any, set *me
 		return nil, nil, fmt.Errorf("merging templates: %w", err)
 	}
 	result := orderedMapToPlainMap(merged).(map[string]any)
-	renderedVars, err := merakiRenderedVariables(parent, defaultVars, getMapVal(result, "variables"), evaluated, computed)
+	renderedVars, err := merakiRenderedVariables(parent, getMapVal(result, "variables"), base.evaluated, base.computed)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(renderedVars) > 0 {
 		result["variables"] = renderedVars
 	}
-	return result, expansion, nil
+	return result, scopes, nil
 }
 
 // merakiScope holds the variables used to render the templates of a network
 // or device. It may be shared between devices, so it must not be modified.
 type merakiScope struct {
-	// evaluated are the merged variables with evaluated expressions
+	// evaluated are the merged variables with evaluated expressions (only set
+	// for the variables without template defaults)
 	evaluated map[string]any
 	// computed is set if the variables contain expressions
 	computed bool
 	// vars are the evaluated variables converted to cty
 	vars map[string]cty.Value
+	// native are the evaluated variables (for a scope without template
+	// defaults, its evaluated variables); a scope derived from another one
+	// holds the changed variables and its parent instead (see lookup)
+	native  map[string]any
+	changed map[string]any
+	parent  *merakiScope
 }
 
-// merakiScopeVariables merges the variables of a network or device (see
-// mergeMerakiVariablesLeveled), resolves their !env tags if requested and
-// evaluates their expressions.
-func merakiScopeVariables(rctx *merakiRenderContext, parent merakiParentVars, templates []string, defaults, own map[string]any) (*merakiScope, error) {
-	nativeVars, err := mergeMerakiVariablesLeveled(parent, templates, defaults, own)
-	if err != nil {
-		return nil, err
+// lookup returns the evaluated value of a variable.
+func (s *merakiScope) lookup(k string) (any, bool) {
+	for t := s; t != nil; t = t.parent {
+		if v, ok := t.changed[k]; ok {
+			return v, true
+		}
+		if t.parent == nil {
+			v, ok := t.native[k]
+			return v, ok
+		}
 	}
-	plainVars := orderedMapToPlainMap(nativeVars).(map[string]any)
-	evaluated, computed, err := evaluateMerakiVariables(plainVars, rctx.expressions, rctx.resolveVarTags)
+	return nil, false
+}
+
+// merakiVariableLevel is a level of variables above the template defaults.
+type merakiVariableLevel struct {
+	vars  map[string]any
+	label string
+}
+
+// merakiVariableLevels returns the levels of variables of a network or device
+// above the template defaults, in increasing order of precedence: the
+// network's variables, and for a device, the device's variables.
+func merakiVariableLevels(parent merakiParentVars, own map[string]any) []merakiVariableLevel {
+	if !parent.device {
+		return []merakiVariableLevel{{own, "network variables"}}
+	}
+	return []merakiVariableLevel{{parent.own, "network variables"}, {own, "device variables"}}
+}
+
+// merakiScopes holds the variables of a network or device: without template
+// defaults (base, which are also its rendered variables) and per template
+// family with its default variables. The scopes of the devices of a network
+// without own variables are shared between them.
+type merakiScopes struct {
+	rctx     *merakiRenderContext
+	set      *merakiTemplateSet
+	levels   []merakiVariableLevel
+	base     *merakiScope
+	byFamily map[string]*merakiScope
+}
+
+// baseScope returns the variables without template defaults.
+func (s *merakiScopes) baseScope() (*merakiScope, error) {
+	if s.base != nil {
+		return s.base, nil
+	}
+	var vars map[string]any
+	var lower []string
+	for _, level := range s.levels {
+		merged, err := mergeMerakiVariables(vars, level.vars)
+		if err != nil {
+			return nil, fmt.Errorf("%s vs %s: %w", strings.Join(lower, " and "), level.label, err)
+		}
+		vars, lower = merged, append(lower, level.label)
+	}
+	scope, err := s.evaluate(vars)
 	if err != nil {
 		return nil, fmt.Errorf("variables:\n%w", err)
 	}
-	vars, err := nativeToCtyMap(evaluated)
+	s.base = scope
+	return scope, nil
+}
+
+// forTemplate returns the variables of the named template: the default
+// variables of its family (see merakiTemplateSet.family) deep merged below the
+// evaluated variables of the network or device, so that the expressions of the
+// network and device variables are evaluated without template defaults. A
+// family without default variables uses the variables of the network or
+// device; for literal default variables, only the variables whose values
+// differ because of the defaults are converted.
+func (s *merakiScopes) forTemplate(name string, family []string) (*merakiScope, error) {
+	key := strings.Join(family, "\x00")
+	if scope, ok := s.byFamily[key]; ok {
+		return scope, nil
+	}
+	defaults, err := s.set.familyDefaults(family)
+	if err != nil {
+		return nil, err
+	}
+	base, err := s.baseScope()
+	if err != nil {
+		return nil, err
+	}
+	scope := base
+	if len(defaults) > 0 {
+		if merakiVariablesHaveExpressions(defaults) {
+			scope, err = s.templateScope(name, defaults, base)
+		} else {
+			scope, err = s.literalTemplateScope(name, defaults, base)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The variables declared by the templates of the family
+	declared, err := s.set.familyDeclarations(family, s.rctx.fileTemplates)
+	if err != nil {
+		return nil, err
+	}
+	if len(declared) > 0 {
+		if scope, err = s.checkScope(scope, declared); err != nil {
+			return nil, err
+		}
+	}
+	if s.byFamily == nil {
+		s.byFamily = make(map[string]*merakiScope)
+	}
+	s.byFamily[key] = scope
+	return scope, nil
+}
+
+// levelsLabel names the levels of variables for error messages.
+func (s *merakiScopes) levelsLabel() string {
+	labels := make([]string, len(s.levels))
+	for i, level := range s.levels {
+		labels[i] = level.label
+	}
+	return strings.Join(labels, " and ")
+}
+
+// templateScope merges default variables with expressions below the evaluated
+// variables of the network or device and evaluates the expressions of the
+// defaults.
+func (s *merakiScopes) templateScope(name string, defaults map[string]any, base *merakiScope) (*merakiScope, error) {
+	markedValue, _ := markMerakiVariables(orderedMapToPlainMap(defaults))
+	marked := markedValue.(map[string]any)
+	if s.rctx.resolveVarTags {
+		marked = resolveMerakiVariableTags(marked).(map[string]any)
+	}
+	// The evaluated values are not computed, also if they contain `${`
+	vars, err := mergeVariablesMode(marked, base.evaluated, "", markedComputed)
+	if err != nil {
+		return nil, fmt.Errorf("template %q defaults vs %s: %w", name, s.levelsLabel(), err)
+	}
+	if err := evaluateMarkedMerakiVariables(vars, s.rctx.expressions); err != nil {
+		return nil, fmt.Errorf("variables of template %q:\n%w", name, err)
+	}
+	ctyVars, err := nativeToCtyMap(vars)
+	if err != nil {
+		return nil, fmt.Errorf("converting variables of template %q: %w", name, err)
+	}
+	return &merakiScope{vars: ctyVars, native: vars}, nil
+}
+
+// literalTemplateScope returns the variables of a template with literal
+// default variables: the variables of the network or device, with the
+// variables whose values differ because of the defaults replacing them.
+func (s *merakiScopes) literalTemplateScope(name string, defaults map[string]any, base *merakiScope) (*merakiScope, error) {
+	var changed map[string]any
+	for k, d := range defaults {
+		value, ok := base.evaluated[k]
+		if ok && defaultOverridden(d, value) {
+			continue
+		}
+		d = orderedMapToPlainMap(d)
+		if s.rctx.resolveVarTags {
+			d = resolveYamlTagsLenient(d)
+		}
+		if ok {
+			// Neither contains computed values: the defaults are literal and
+			// the values evaluated
+			var err error
+			if d, err = mergeVariableValue(k, d, value); err != nil {
+				return nil, fmt.Errorf("template %q defaults vs %s: %w", name, s.levelsLabel(), err)
+			}
+		}
+		if changed == nil {
+			changed = make(map[string]any, len(defaults))
+		}
+		changed[k] = d
+	}
+	if len(changed) == 0 {
+		return base, nil
+	}
+	converted, err := nativeToCtyMap(changed)
+	if err != nil {
+		return nil, fmt.Errorf("converting variables of template %q: %w", name, err)
+	}
+	vars := make(map[string]cty.Value, len(base.vars)+len(converted))
+	for k, v := range base.vars {
+		vars[k] = v
+	}
+	for k, v := range converted {
+		vars[k] = v
+	}
+	return &merakiScope{vars: vars, changed: changed, parent: base}, nil
+}
+
+// evaluate resolves the !env tags of the merged variables if requested,
+// evaluates their expressions and converts them to cty.
+func (s *merakiScopes) evaluate(vars map[string]any) (*merakiScope, error) {
+	plainVars, _ := orderedMapToPlainMap(vars).(map[string]any)
+	if plainVars == nil {
+		plainVars = map[string]any{}
+	}
+	evaluated, computed, err := evaluateMerakiVariables(plainVars, s.rctx.expressions, s.rctx.resolveVarTags)
+	if err != nil {
+		return nil, err
+	}
+	ctyVars, err := nativeToCtyMap(evaluated)
 	if err != nil {
 		return nil, fmt.Errorf("converting variables: %w", err)
 	}
-	return &merakiScope{evaluated: evaluated, computed: computed, vars: vars}, nil
+	return &merakiScope{evaluated: evaluated, computed: computed, vars: ctyVars, native: evaluated}, nil
 }
 
 // merakiRenderedVariables returns the rendered variables of a network or
-// device: for a network all its variables (the evaluated variables), for a
-// device the default variables of its templates not overridden by the
-// network's variables and its own variables, so that the variables used for
-// rendering are the rendered network variables deep merged with the rendered
+// device, without template defaults: for a network its variables (the
+// evaluated variables), for a device its own variables, so that the variables
+// of a device are the rendered network variables deep merged with the rendered
 // device variables. If the variables contain expressions, the values are the
 // evaluated ones, and a device additionally gets the network variables whose
-// evaluated value differs for the device (e.g. a network default referring to
+// evaluated value differs for the device (e.g. a network variable referring to
 // a variable the device overrides).
-func merakiRenderedVariables(parent merakiParentVars, defaults, own, evaluated map[string]any, computed bool) (map[string]any, error) {
+func merakiRenderedVariables(parent merakiParentVars, own, evaluated map[string]any, computed bool) (map[string]any, error) {
 	if !parent.device {
 		if computed {
 			// A copy already, see evaluateMerakiVariables
 			return evaluated, nil
 		}
-		// Shares values with the template defaults otherwise
+		// Shares values with the model otherwise
 		return deepCopy(evaluated).(map[string]any), nil
 	}
-	// Cannot conflict, as the variables were merged successfully before
-	structure, err := mergeMerakiVariables(orderedMapToPlainMap(deepCopy(merakiVariablesNotOverridden(defaults, parent.own))).(map[string]any), own)
-	if err != nil {
-		return nil, fmt.Errorf("variables: %w", err)
-	}
+	structure := orderedMapToPlainMap(deepCopy(own)).(map[string]any)
 	if !computed {
 		return structure, nil
 	}
+	var err error
 	rendered := merakiValuesAt(structure, evaluated)
 	if changed := merakiVariablesChanged(orderedMapToPlainMap(parent.rendered).(map[string]any), evaluated); len(changed) > 0 {
 		// Cannot conflict, as both are parts of the evaluated variables
@@ -1041,36 +1299,6 @@ func merakiRenderedVariables(parent merakiParentVars, defaults, own, evaluated m
 	}
 	// The evaluated variables may be shared with other devices
 	return deepCopy(rendered).(map[string]any), nil
-}
-
-// mergeMerakiVariablesLeveled merges the variables used to render the
-// templates of a network or device, in increasing order of precedence: the
-// default variables of the network's templates (devices only), the default
-// variables of the applied templates, the network's variables (devices only)
-// and the variables of the network or device itself. Errors name the
-// conflicting levels and their templates.
-func mergeMerakiVariablesLeveled(parent merakiParentVars, templates []string, defaults, own map[string]any) (map[string]any, error) {
-	if !parent.device {
-		vars, err := mergeMerakiVariables(defaults, own)
-		if err != nil {
-			return nil, fmt.Errorf("template defaults (%s) vs network variables: %w", merakiTemplateList(templates), err)
-		}
-		return vars, nil
-	}
-	vars, err := mergeMerakiVariables(parent.defaults, defaults)
-	if err != nil {
-		return nil, fmt.Errorf("network template defaults (%s) vs device template defaults (%s): %w",
-			merakiTemplateList(parent.templates), merakiTemplateList(templates), err)
-	}
-	if vars, err = mergeMerakiVariables(vars, parent.own); err != nil {
-		return nil, fmt.Errorf("network and device template defaults (%s; %s) vs network variables: %w",
-			merakiTemplateList(parent.templates), merakiTemplateList(templates), err)
-	}
-	if vars, err = mergeMerakiVariables(vars, own); err != nil {
-		return nil, fmt.Errorf("network variables and network and device template defaults (%s; %s) vs device variables: %w",
-			merakiTemplateList(parent.templates), merakiTemplateList(templates), err)
-	}
-	return vars, nil
 }
 
 // merakiTemplateList formats template names for error messages.

@@ -66,7 +66,7 @@ meraki:
           literal: "$${not_a_variable} %%{ not_a_directive }"
           servers: "${dns}"
         configuration:
-          notes: "${infra_subnet} ${wireless.guest_ssid} ${ap_count}"
+          notes: "${infra_subnet} ${wireless.guest_ssid} ${ap_count} ${literal}"
           syslog_servers: "${servers}"
   domains:
     - name: EMEA
@@ -102,7 +102,7 @@ meraki:
 	networks := networksOf(t, result)
 
 	net1 := toMapStringAny(networks[0])
-	if got := net1["notes"]; got != "10.21.255.0/24 NET1-Data-Guest 2" {
+	if got := net1["notes"]; got != "10.21.255.0/24 NET1-Data-Guest 2 ${not_a_variable} %{ not_a_directive }" {
 		t.Errorf("Net1.notes: got %v", got)
 	}
 	if got := net1["syslog_servers"]; !reflect.DeepEqual(got, []any{"8.8.8.8", "8.8.4.4"}) {
@@ -115,27 +115,21 @@ meraki:
 	if got := getSliceVal(net1, "devices"); !reflect.DeepEqual(got, wantDevices) {
 		t.Errorf("Net1.devices: got %#v", got)
 	}
-	vars := getMapVal(net1, "variables")
+	// The rendered variables are the network's own, without the (computed)
+	// template defaults
 	wantVars := map[string]any{
-		"ap_count":     int64(2),
-		"infra_subnet": "10.21.255.0/24",
-		"wireless":     map[string]any{"corp_ssid": "NET1-Data", "guest_ssid": "NET1-Data-Guest"},
-		"literal":      "${not_a_variable} %{ not_a_directive }",
-		"servers":      []any{"8.8.8.8", "8.8.4.4"},
+		"site_prefix": "NET1",
+		"site_octet":  21,
+		"aps":         []any{map[string]any{"serial": "Q2AP-0001"}, map[string]any{"serial": "Q2AP-0002", "name": "NET1-Lobby"}},
 	}
-	for k, want := range wantVars {
-		if got := vars[k]; !reflect.DeepEqual(got, want) {
-			t.Errorf("Net1.variables.%s: expected evaluated value %#v, got %#v", k, want, got)
-		}
-	}
-	if got := getSliceVal(vars, "ap_list"); !reflect.DeepEqual(got, wantDevices) {
-		t.Errorf("Net1.variables.ap_list: got %#v", got)
+	if got := getMapVal(net1, "variables"); !reflect.DeepEqual(got, wantVars) {
+		t.Errorf("Net1.variables: got %#v, want %#v", got, wantVars)
 	}
 
 	// A literal list replaces a computed default (no kind conflict), and
 	// expressions referring to it use the literal value
 	net2 := toMapStringAny(networks[1])
-	if got := net2["notes"]; got != "10.22.255.0/24 NET2-Data-Guest 1" {
+	if got := net2["notes"]; got != "10.22.255.0/24 NET2-Data-Guest 1 ${not_a_variable} %{ not_a_directive }" {
 		t.Errorf("Net2.notes: got %v", got)
 	}
 	if got := net2["syslog_servers"]; !reflect.DeepEqual(got, []any{"192.0.2.1"}) {
@@ -162,9 +156,6 @@ meraki:
     networks:
       - name: net
         type: model
-        variables:
-          device_prefix: "${site_prefix}-${floor}"
-          floor: 1
         configuration:
           notes: "${device_prefix}"
     devices:
@@ -183,6 +174,8 @@ meraki:
               templates: [net]
               variables:
                 site_prefix: NET1
+                floor: 1
+                device_prefix: "${site_prefix}-${floor}"
                 rack: "${floor * 10}"
               devices:
                 - name: d1
@@ -205,14 +198,14 @@ meraki:
 	if got := d1["notes"]; got != "AP on NET1-1/10" {
 		t.Errorf("d1.notes: got %v", got)
 	}
-	if got := getMapVal(d1, "variables"); !reflect.DeepEqual(got, map[string]any{"ap_note": "AP on NET1-1"}) {
-		t.Errorf("d1.variables: expected the evaluated device default only, got %#v", got)
+	if v, ok := d1["variables"]; ok {
+		t.Errorf("d1.variables: expected none (template defaults are not rendered), got %#v", v)
 	}
 	d2 := toMapStringAny(devices[1])
 	if got := d2["notes"]; got != "AP on NET1-2/20" {
 		t.Errorf("d2.notes: expected network expressions evaluated with the device variable, got %v", got)
 	}
-	wantD2 := map[string]any{"ap_note": "AP on NET1-2", "floor": 2, "device_prefix": "NET1-2", "rack": int64(20)}
+	wantD2 := map[string]any{"floor": 2, "device_prefix": "NET1-2", "rack": int64(20)}
 	if got := getMapVal(d2, "variables"); !reflect.DeepEqual(got, wantD2) {
 		t.Errorf("d2.variables: expected the device variables and the network variables changed for it, got %#v", got)
 	}
@@ -394,7 +387,7 @@ meraki:
                   templates: [dev]
 `)
 	_, err = renderMerakiModel(model, nil, false)
-	if err == nil || !strings.Contains(err.Error(), `network "Net1": device "d1": variables:`) || !strings.Contains(err.Error(), `variable "label"`) {
+	if err == nil || !strings.Contains(err.Error(), `network "Net1": device "d1": variables of template "dev":`) || !strings.Contains(err.Error(), `variable "label"`) {
 		t.Errorf("expected device error naming the device and variable, got %v", err)
 	}
 }
@@ -407,10 +400,6 @@ meraki:
     networks:
       - name: splunk
         type: model
-        variables:
-          token: !env MERAKI_TEST_TOKEN
-          auth: "Bearer ${token}"
-          auth_pure: "${token}"
         configuration:
           notes: "${auth}"
           name_tag: "${auth_pure}"
@@ -421,6 +410,10 @@ meraki:
           networks:
             - name: Net1
               templates: [splunk]
+              variables:
+                token: !env MERAKI_TEST_TOKEN
+                auth: "Bearer ${token}"
+                auth_pure: "${token}"
 `)
 	raw, err := renderMerakiModel(model, nil, false)
 	if err != nil {
@@ -574,13 +567,14 @@ func TestRenderMerakiModelFunction_ComputedVariables(t *testing.T) {
 				output "notes" {
 					value = local.network.notes
 				}
-				output "ap_names" {
-					value = join(",", local.network.variables.ap_names)
+				output "has_ap_names" {
+					value = tostring(can(local.network.variables.ap_names))
 				}
 				`,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckOutput("notes", "NET1-AP-01,Lobby/NET1-Guest"),
-					resource.TestCheckOutput("ap_names", "NET1-AP-01,Lobby"),
+					// Template defaults are not part of the rendered variables
+					resource.TestCheckOutput("has_ap_names", "false"),
 				),
 			},
 		},
@@ -623,9 +617,13 @@ func TestRenderMerakiModelFunction_ComputedVariableCycle(t *testing.T) {
 
 // BenchmarkRenderMerakiModel_ComputedVariables renders 100 networks with 20
 // devices each, with literal and with computed template defaults (evaluated
-// once per network and once per device).
+// once per network and once per device). The network and the device template
+// have the same defaults, as device templates do not see the defaults of
+// network templates (the model also renders with versions where they do).
+// The computed-schema case also checks the variables against the templates'
+// variable schemas (which versions without schemas ignore).
 func BenchmarkRenderMerakiModel_ComputedVariables(b *testing.B) {
-	build := func(defaults string) map[string]any {
+	build := func(defaults, schema string) map[string]any {
 		var sb strings.Builder
 		sb.WriteString(`
 meraki:
@@ -635,12 +633,14 @@ meraki:
         type: model
         variables:
 ` + defaults + `
-        configuration:
+` + schema + `        configuration:
           notes: '${join(",", ap_names)} ${subnet}'
     devices:
       - name: dev
         type: model
-        configuration:
+        variables:
+` + defaults + `
+` + schema + `        configuration:
           notes: "${subnet}"
   domains:
     - name: EMEA
@@ -664,12 +664,17 @@ meraki:
 		}
 		return orderedMapToPlainMap(decoded).(map[string]any)
 	}
-	cases := map[string]string{
-		"literal":  "          ap_names: [NET-AP-01, NET-AP-02]\n          subnet: 10.21.0.0/24",
-		"computed": "          ap_names: '${[for i, ap in aps : format(\"%s-AP-%02d\", site_prefix, i + 1)]}'\n          subnet: \"10.${site_octet}.0.0/24\"",
+	literal := "          ap_names: [NET-AP-01, NET-AP-02]\n          subnet: 10.21.0.0/24"
+	computed := "          ap_names: '${[for i, ap in aps : format(\"%s-AP-%02d\", site_prefix, i + 1)]}'\n          subnet: \"10.${site_octet}.0.0/24\""
+	// Earlier versions ignore the schemas
+	schema := "        variable_schema:\n          ap_names: list(str(), min=1)\n          subnet: ip()\n"
+	cases := map[string][2]string{
+		"literal":         {literal, ""},
+		"computed":        {computed, ""},
+		"computed-schema": {computed, schema},
 	}
-	for name, defaults := range cases {
-		model := build(defaults)
+	for name, c := range cases {
+		model := build(c[0], c[1])
 		b.Run(name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				if _, err := renderMerakiModel(model, nil, false); err != nil {
@@ -681,8 +686,8 @@ meraki:
 }
 
 // Devices without own variables share their evaluated variables (see
-// merakiScope); their rendered variables must not be aliased.
-func TestRenderMerakiModel_SharedDeviceScopeNotAliased(t *testing.T) {
+// merakiScopes); their rendered variables do not contain template defaults.
+func TestRenderMerakiModel_SharedDeviceScope(t *testing.T) {
 	model := mustYamlModel(t, `
 meraki:
   templates:
@@ -710,12 +715,13 @@ meraki:
 	}
 	devices := getSliceVal(firstNetwork(t, result), "devices")
 	d1, d2 := toMapStringAny(devices[0]), toMapStringAny(devices[1])
-	if got := d1["notes"]; got != int64(1) {
-		t.Errorf("d1.notes: got %#v", got)
-	}
-	getSliceVal(getMapVal(d1, "variables"), "ports")[0] = "changed"
-	if got := getSliceVal(getMapVal(d2, "variables"), "ports")[0]; got != int64(1) {
-		t.Errorf("d2.variables.ports aliased with d1: got %#v", got)
+	for _, d := range []map[string]any{d1, d2} {
+		if got := d["notes"]; got != int64(1) {
+			t.Errorf("%v.notes: got %#v", d["name"], got)
+		}
+		if v, ok := d["variables"]; ok {
+			t.Errorf("%v.variables: expected none, got %#v", d["name"], v)
+		}
 	}
 }
 
@@ -756,7 +762,7 @@ meraki:
               variables:
                 site_prefix: NET1
                 wireless:
-                  guest_ssid: "${wireless.corp_ssid}-Guest"
+                  guest_ssid: "${site_prefix}-Guest"
                 servers: [198.51.100.1]
 `)
 	result, err := renderMerakiModel(model, nil, false)
@@ -764,20 +770,22 @@ meraki:
 		t.Fatalf("unexpected error: %v", err)
 	}
 	net := firstNetwork(t, result)
-	if got := net["notes"]; got != "NET1-Data/NET1-Data-Guest/5000/9198/10/20/198.51.100.1" {
+	if got := net["notes"]; got != "NET1-Data/NET1-Guest/5000/9198/10/20/198.51.100.1" {
 		t.Errorf("notes: got %v", got)
 	}
-	wantWireless := map[string]any{"corp_ssid": "NET1-Data", "guest_ssid": "NET1-Data-Guest", "bw": 5000}
+	// The rendered variables are the network's own, evaluated
+	wantWireless := map[string]any{"guest_ssid": "NET1-Guest"}
 	if got := getMapVal(getMapVal(net, "variables"), "wireless"); !reflect.DeepEqual(got, wantWireless) {
 		t.Errorf("variables.wireless: got %#v", got)
 	}
 
-	// A computed map and a literal list at different levels are a conflict
+	// A map of the network is merged into a computed map default, a list of
+	// the network (also a computed one) replaces it without evaluating it
 	model = mustYamlModel(t, `
 meraki:
   templates:
     networks:
-      - {name: base, type: model, variables: {wireless: '${ {a = 1} }'}, configuration: {notes: x}}
+      - {name: base, type: model, variables: {wireless: '${ {a = 1} }'}, configuration: {notes: '${jsonencode(wireless)}'}}
   domains:
     - name: EMEA
       organizations:
@@ -792,9 +800,75 @@ meraki:
               variables:
                 wireless: '${["a"]}'
 `)
-	_, err = renderMerakiModel(model, nil, false)
-	if err == nil || !strings.Contains(err.Error(), `network "Net2"`) || !strings.Contains(err.Error(), `variable "wireless": conflicting types of evaluated values (map vs list)`) {
-		t.Errorf("expected a conflict of the evaluated values, got %v", err)
+	result, err = renderMerakiModel(model, nil, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	networks := networksOf(t, result)
+	for i, want := range []string{`{"a":1,"b":2}`, `["a"]`} {
+		if got := toMapStringAny(networks[i])["notes"]; got != want {
+			t.Errorf("networks[%d].notes: got %v, want %v", i, got, want)
+		}
+	}
+}
+
+// Network and device variables are evaluated without template defaults: an
+// expression referring to a variable that only a template defines is an
+// error, also for the template defining it.
+func TestRenderMerakiModel_ComputedVariablesWithoutTemplateDefaults(t *testing.T) {
+	model := mustYamlModel(t, `
+meraki:
+  templates:
+    networks:
+      - name: wireless
+        type: model
+        variables:
+          site: DC1
+        configuration:
+          notes: "${guest_ssid}"
+  domains:
+    - name: EMEA
+      organizations:
+        - name: Org1
+          networks:
+            - name: Net1
+              templates: [wireless]
+              variables:
+                guest_ssid: "${site}-guest"
+`)
+	_, err := renderMerakiModel(model, nil, false)
+	if err == nil || !strings.Contains(err.Error(), `network "Net1": variables:`) || !strings.Contains(err.Error(), `variable "guest_ssid"`) {
+		t.Errorf("expected an error for the reference to a template default, got %v", err)
+	}
+
+	// With try(), the expression gets the same value in every template, also
+	// in the template defining the variable
+	model = mustYamlModel(t, `
+meraki:
+  templates:
+    networks:
+      - name: wireless
+        type: model
+        variables:
+          site: DC1
+        configuration:
+          notes: "${guest_ssid}/${site}"
+  domains:
+    - name: EMEA
+      organizations:
+        - name: Org1
+          networks:
+            - name: Net1
+              templates: [wireless]
+              variables:
+                guest_ssid: '${try(site, "none")}-guest'
+`)
+	result, err := renderMerakiModel(model, nil, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := firstNetwork(t, result)["notes"]; got != "none-guest/DC1" {
+		t.Errorf("notes: got %v", got)
 	}
 }
 
@@ -849,6 +923,8 @@ meraki:
         configuration:
           notes: "${auth}"
           secret: "${secret}"
+          nested_secret: "${nested.secret}"
+          deferred: "${jsonencode(deferred)}"
   domains:
     - name: EMEA
       organizations:
@@ -877,12 +953,15 @@ meraki:
 	if got := net["secret"]; got != "p%{x}a${b}" {
 		t.Errorf("secret: got %v", got)
 	}
-	vars := getMapVal(net, "variables")
-	if got := getMapVal(vars, "nested")["secret"]; got != "p%{x}a${b}" {
-		t.Errorf("variables.nested.secret: got %v", got)
+	if got := net["nested_secret"]; got != "p%{x}a${b}" {
+		t.Errorf("nested_secret: got %v", got)
 	}
-	if got := getMapVal(vars, "deferred"); !reflect.DeepEqual(got, map[string]any{"a": int64(1), "secret": "p%{x}a${b}"}) {
-		t.Errorf("variables.deferred: got %#v", got)
+	if got := net["deferred"]; got != `{"a":1,"secret":"p%{x}a${b}"}` {
+		t.Errorf("deferred: got %v", got)
+	}
+	// The rendered variables are the network's own
+	if got := getMapVal(net, "variables"); !reflect.DeepEqual(got, map[string]any{"deferred": map[string]any{"secret": "p%{x}a${b}"}}) {
+		t.Errorf("variables: got %#v", got)
 	}
 
 	t.Setenv("MERAKI_TEST_TOKEN", "secret-token")
@@ -924,8 +1003,6 @@ meraki:
     devices:
       - name: dev
         type: model
-        variables:
-          label: "${site}-x"
         configuration:
           notes: "${label}"
   domains:
@@ -940,6 +1017,8 @@ meraki:
               devices:
                 - name: d1
                   templates: [dev]
+                  variables:
+                    label: "${site}-x"
 `)
 	raw, err := renderMerakiModel(model, nil, false)
 	if err != nil {

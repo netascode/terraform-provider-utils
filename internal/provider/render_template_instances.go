@@ -440,33 +440,79 @@ func formatScalar(v any) string {
 	return fmt.Sprint(v)
 }
 
+// instanceItemKey identifies an item of a template instance.
+type instanceItemKey struct {
+	inst *templateInstance
+	item int
+}
+
+// itemLabel is the label of an item in errors, e.g. `template instance "web"
+// items[name=b]`.
+func (inst *templateInstance) itemLabel(item *templateInstanceItem) string {
+	label := fmt.Sprintf("template instance %q", inst.name)
+	if item.label != "" {
+		label += " " + item.label
+	}
+	return label
+}
+
+// instanceItemVars returns the variables of an instance item on a device,
+// checked against the variable schema of its template. instVars caches the
+// instance variables, shared by the items.
+func instanceItemVars(rctx *renderContext, inst *templateInstance, item *templateInstanceItem, scope *varScope, instVars **templateVars) (*templateVars, error) {
+	if *instVars == nil {
+		vars, err := scope.vars.overlay(fmt.Sprintf("template instance %q vars", inst.name), inst.variables)
+		if err != nil {
+			return nil, err
+		}
+		*instVars = vars
+	}
+	label := inst.itemLabel(item)
+	itemVars, err := (*instVars).overlay(label+" vars", item.variables)
+	if err != nil {
+		return nil, err
+	}
+	vars, err := itemVars.withDefaults(rctx, inst.template)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+	if vars, err = rctx.checkTemplateVars(inst.template, vars, instanceVariablesHint); err != nil {
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+	return vars, nil
+}
+
 // renderTemplateInstances renders the template instances that apply to a
 // device, in instance and item order. Each item sees the device variables
-// (deviceVars, including GLOBAL, DEVICES and DEVICE), the instance variables
-// and the item variables, in increasing order of precedence; only the instance
-// and item variables are converted per item. It returns the configurations of
-// file and model templates (with the label of their instance item) and the CLI
-// templates.
-func renderTemplateInstances(rctx *renderContext, deviceName string, deviceVars *templateVars) ([]instanceConfig, []any, error) {
+// (including GLOBAL, DEVICES and DEVICE), the instance variables and the item
+// variables, deep merged in increasing order of precedence, with the default
+// variables of its template below them; only the variables that differ from
+// the device variables are converted per item. It returns the configurations
+// of file and model templates (with the label of their instance item) and the
+// CLI templates. checked holds the item variables already checked (see
+// preparedDevice.checkSchemas).
+func renderTemplateInstances(rctx *renderContext, deviceName string, scope *varScope, checked map[instanceItemKey]*templateVars) ([]instanceConfig, []any, error) {
 	var configs []instanceConfig
 	var cliTemplates []any
-	for _, inst := range rctx.instances {
+	for i := range rctx.instances {
+		inst := &rctx.instances[i]
 		if !inst.targets[deviceName] {
 			continue
 		}
-		for _, item := range inst.items {
+		// The instance variables, shared by the items
+		var instVars *templateVars
+		for j := range inst.items {
+			item := &inst.items[j]
 			if item.targets != nil && !item.targets[deviceName] {
 				continue
 			}
-			label := fmt.Sprintf("template instance %q", inst.name)
-			if item.label != "" {
-				label += " " + item.label
-			}
-			vars := &templateVars{
-				rctx:   rctx,
-				label:  label + " vars",
-				native: mergeShallow(inst.variables, item.variables),
-				base:   deviceVars,
+			label := inst.itemLabel(item)
+			vars, ok := checked[instanceItemKey{inst, j}]
+			if !ok {
+				var err error
+				if vars, err = instanceItemVars(rctx, inst, item, scope, &instVars); err != nil {
+					return nil, nil, err
+				}
 			}
 
 			switch getStringVal(inst.tmpl, "type", "") {

@@ -66,20 +66,39 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"## Template Variables\n\n" +
 			"The following variables are available inside `${}` template expressions in model templates, " +
 			"file templates, CLI templates, configuration values and interface group configurations:\n\n" +
-			"- The `variables` of `global`, the device groups the device belongs to and the device, " +
-			"in increasing order of precedence. Templates of a device group additionally see that group's own `variables` on top of the device variables.\n" +
+			"- The default variables of the template (its own `variables` attribute), the `variables` of `global`, the device groups the device belongs to " +
+			"(in device group order) and the device, in increasing order of precedence. Templates of a device group additionally see that group's own `variables` " +
+			"on top of the device variables. The default variables of a template are only visible to that template, not to other templates, " +
+			"configuration values, interface group configurations, `DEVICES` or `DEVICE`.\n" +
 			"- `GLOBAL`: the whole architecture section of the merged model (e.g. `GLOBAL.devices`).\n" +
 			"- `DEVICES`: all devices of the model in model order, including devices not managed in this run, each with its `name`, " +
 			"the names of the `device_groups` it belongs to (devices listing the group and devices listed by the group, in device group order, followed by groups the device lists that are not defined), " +
 			"the names of the `template_instances` targeting it (by `devices` or `device_groups`, in instance order, also if all items of an instance are narrowed to other devices) " +
-			"and its `variables` (the variables of `global`, its device groups and the device, merged as for the device's own templates). " +
+			"and its `variables` (the variables of `global`, its device groups and the device, merged as for the device's own templates, without template default variables). " +
 			"This allows templates to refer to other devices, e.g. " +
 			"`[for d in DEVICES : d.variables.mgmt_ip if contains(d.device_groups, \"VPC\") && d.name != DEVICE.name]`.\n" +
 			"- `DEVICE`: the device being rendered, i.e. its element of `DEVICES` " +
 			"(e.g. `DEVICE.name`, `contains(DEVICE.device_groups, \"LEAFS\")`, `contains(DEVICE.template_instances, \"SERVICE_PROD_WEB\")`, `DEVICE.variables.leaf_id`). This allows a single template attached to a device group or `global` " +
 			"to select the entries of a shared list that apply to the device, e.g. " +
 			"`%{ for e in endpoints ~}%{ if contains(e.switches, DEVICE.name) ~}...%{ endif ~}%{ endfor ~}` in a file template.\n\n" +
+			"Variables are deep merged across these levels: maps are merged recursively, so that e.g. a device can override " +
+			"a single key of a map variable (`syslog: {server: 10.2.0.1}`) and keep its other keys, while lists and scalar values replace the value of " +
+			"a lower level as a whole. An empty map therefore keeps all keys of the lower level, while an empty list replaces the list of the lower level. " +
+			"A `null` value replaces the value of a lower level (e.g. to unset a default) and is replaced by the value of a higher level. " +
+			"A variable must otherwise be the same kind of value (map, list or scalar) at every level, or an error naming the conflicting variables is returned. " +
+			"The default variables of a template are deep merged below the merged variables the template sees otherwise, so that e.g. a `null` " +
+			"replaces a default only if it is the merged value of the variable.\n\n" +
 			"A user variable named `GLOBAL`, `DEVICES` or `DEVICE` takes precedence over the built-in variable of the same name.\n\n" +
+			"## Variable Schema\n\n" +
+			"A template can declare the variables it uses in its `variable_schema` attribute, a map of one-line Yamale expressions " +
+			"(e.g. `vlan_id: int(min=1, max=4094)`) and of includes, maps referenced with `include('name')` for structured values. " +
+			"A template with a `variable_schema` may only reference the variables it declares and `GLOBAL`, `DEVICES` and `DEVICE`, " +
+			"also within `try()` (declare optional variables with `required=False`). Wherever the template is applied, the variables it sees, " +
+			"with its default variables, are checked before it is rendered: declared variables are required unless `required=False`, " +
+			"and their values must match the expressions. The `variables` of a template instance and its items must be declared by the " +
+			"schema of the instance's template. Values containing `${` or `%{` and unresolved `!env` tags are not checked. " +
+			"Templates without a `variable_schema` are not checked.\n\n" +
+			"Expressions use a subset of Yamale: the validators `str`, `int`, `num`, `bool`, `null`, `enum`, `regex`, `ip`, `mac`, `semver`, `list`, `map`, `any` and `include`, with the keywords `required` and `none`, `min` and `max`, `exclude`, `equals`, `starts_with`, `ends_with`, `matches`, `ignore_case`, `multiline` and `dotall` (`str`), `name` and the flags (`regex`), `key` (`map`), `version` (`ip`) and `strict` (`include`); other keywords (e.g. `description`) are ignored. Regular expressions only need to match at the start of a value. What the renderer cannot check is skipped, as `nac validate` checks it before: the values of `day`, `timestamp` and `subset` (whether they are required is still checked), and regular expressions Go cannot compile, e.g. with lookarounds or backreferences. Includes are maps of expressions and nested maps, and are strict: keys they do not declare are errors (unless included with `strict=False`). String values are converted to a declared `int`, `num` or `bool` (e.g. the value of an `!env` tag) and rendered converted.\n\n" +
 			"## Template Instances\n\n" +
 			"A template instance (`<arch>.template_instances`) applies a template to a set of devices with its own variables, " +
 			"e.g. one instance per service, without a device group per service:\n\n" +
@@ -88,9 +107,9 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"- `template` (required) is the name of a `file`, `model` or `cli` template in `<arch>.templates`.\n" +
 			"- `devices` and `device_groups` select the devices the instance applies to (at least one is required). " +
 			"Device groups include devices listing the group and devices listed by the group.\n" +
-			"- `variables` are only visible to this instance. Its template sees the variables of `global`, the device groups and the device " +
-			"(as other templates do), then the instance `variables`, in increasing order of precedence, plus `GLOBAL`, `DEVICES` and `DEVICE`.\n" +
-			"- `items` renders the template once per item, each with its own `variables` on top of the instance `variables`. " +
+			"- `variables` are only visible to this instance. Its template sees its default variables and the variables of `global`, the device groups and the device " +
+			"(as other templates do), then the instance `variables`, deep merged in increasing order of precedence, plus `GLOBAL`, `DEVICES` and `DEVICE`.\n" +
+			"- `items` renders the template once per item, each with its own `variables` deep merged on top of the instance `variables`. " +
 			"An instance without `items` (or with `items` set to null) renders the template once, `items: []` not at all. " +
 			"An item's `devices` and `device_groups` narrow the devices of the instance: devices must be devices of the instance, " +
 			"device groups select the devices of the instance that are members. " +
@@ -190,21 +209,21 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 	// 1-4. Merge YAML strings, HCL model and defaults
 	model, defaults, err := mergeRenderInputs(yamlStrings, modelDynamic, defaultsYaml)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+funcErrorText(err)))
 		return
 	}
 
 	// 5. Extract file_templates from Dynamic
 	fileTemplates, err := extractFileTemplates(fileTemplatesDynamic)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error "+funcErrorText(err)))
 		return
 	}
 
 	// 6. Discover architecture and build provider_devices
 	arch, err := discoverArchitecture(model)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error discovering architecture: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error discovering architecture: "+funcErrorText(err)))
 		return
 	}
 	defaultManaged := getBoolVal(getMapVal(getMapVal(defaults, arch), "devices"), "managed", true)
@@ -214,7 +233,7 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 	// no secrets end up in the raw output
 	result, err := renderDeviceConfigs(model, fileTemplates, managedDevicesTF, managedGroupsTF, defaults, false)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+funcErrorText(err)))
 		return
 	}
 
@@ -222,7 +241,7 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 	rawResult := stripNulls(result)
 	rawDynamic, err := convertNativeToDynamic(ctx, rawResult)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting raw result: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting raw result: "+funcErrorText(err)))
 		return
 	}
 
@@ -234,19 +253,19 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 	if containsYamlTags(model) {
 		resolvedRender, err = renderDeviceConfigs(model, fileTemplates, managedDevicesTF, managedGroupsTF, defaults, true)
 		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+resolvedRenderError(err, model).Error()))
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+funcErrorText(resolvedRenderError(err, model))))
 			return
 		}
 	}
 	resolvedNative, err := resolveYamlTags(resolvedRender)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
 		return
 	}
 	resolvedResult := stripNulls(resolvedNative)
 	resolvedDynamic, err := convertNativeToDynamic(ctx, resolvedResult)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
 		return
 	}
 
@@ -254,7 +273,7 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 	pdResult := stripNulls(providerDevices)
 	pdDynamic, err := convertNativeToDynamic(ctx, pdResult)
 	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting provider_devices: "+err.Error()))
+		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting provider_devices: "+funcErrorText(err)))
 		return
 	}
 
@@ -288,7 +307,8 @@ type renderContext struct {
 	deviceGroups    []any
 	interfaceGroups []any
 	templates       map[string]map[string]any
-	instances       []templateInstance // parsed <arch>.template_instances
+	schemas         map[string]*variableSchema // parsed variable schemas, by template
+	instances       []templateInstance         // parsed <arch>.template_instances
 	fileTemplates   map[string]string
 	defaultOrder    int
 	defaultStage    string
@@ -312,6 +332,11 @@ type renderContext struct {
 	devicesCtyConversions int
 	// deviceIndex maps device names to their index in DEVICES (set by devicesCtyValue)
 	deviceIndex map[string]int
+	// groupSetVars caches the merged global and device group variables by set
+	// of device groups (see groupSetVariables)
+	groupSetVars map[string]*cachedVariables
+	// deviceVars caches the device groups and variables by device (see deviceVariables)
+	deviceVars map[uintptr]*cachedDevice
 }
 
 // globalCtyValue returns the GLOBAL variable (the whole architecture config) as
@@ -334,7 +359,7 @@ func (rctx *renderContext) globalCtyValue() (cty.Value, error) {
 // groups are the defined device groups it belongs to (in device group order,
 // membership in either direction), followed by the device groups it lists that
 // are not defined (in the order listed), as in GLOBAL. It also sets deviceIndex.
-func (rctx *renderContext) devicesNative() []any {
+func (rctx *renderContext) devicesNative() ([]any, error) {
 	result := make([]any, 0, len(rctx.devices))
 	rctx.deviceIndex = make(map[string]int, len(rctx.devices))
 	for _, deviceRaw := range rctx.devices {
@@ -360,7 +385,11 @@ func (rctx *renderContext) devicesNative() []any {
 				groups = append(groups, dgName)
 			}
 		}
-		var variables any = buildDeviceVariables(rctx, device)
+		deviceVars, err := buildDeviceVariables(rctx, device)
+		if err != nil {
+			return nil, fmt.Errorf("device %q: %w", name, err)
+		}
+		var variables any = deviceVars
 		if rctx.resolveVarTags {
 			variables = resolveYamlTagsLenient(variables)
 		}
@@ -382,7 +411,7 @@ func (rctx *renderContext) devicesNative() []any {
 			"variables":          variables,
 		})
 	}
-	return result
+	return result, nil
 }
 
 // devicesCtyValue returns the DEVICES variable as a cty value. Like GLOBAL, it
@@ -391,7 +420,11 @@ func (rctx *renderContext) devicesNative() []any {
 // names the device whose entry could not be converted.
 func (rctx *renderContext) devicesCtyValue() (cty.Value, error) {
 	if !rctx.devicesCtyDone {
-		rctx.devicesCty, rctx.devicesCtyErr = devicesToCty(rctx.devicesNative())
+		devices, err := rctx.devicesNative()
+		if err == nil {
+			rctx.devicesCty, err = devicesToCty(devices)
+		}
+		rctx.devicesCtyErr = err
 		rctx.devicesCtyDone = true
 		rctx.devicesCtyConversions++
 	}
@@ -468,8 +501,9 @@ func (rctx *renderContext) userVarsToCty(vars map[string]any) (map[string]cty.Va
 }
 
 // overlayVarsToCty returns the converted variables of base with the overlay
-// variables on top, converting only the overlay variables. User variables of
-// the overlay take precedence over the built-in variables of base.
+// variables replacing those of base, converting only the overlay variables.
+// User variables of the overlay take precedence over the built-in variables of
+// base.
 func (rctx *renderContext) overlayVarsToCty(base *templateVars, overlay map[string]any) (map[string]cty.Value, error) {
 	baseValues, err := base.get()
 	if err != nil {
@@ -489,16 +523,19 @@ func (rctx *renderContext) overlayVarsToCty(base *templateVars, overlay map[stri
 	return result, nil
 }
 
-// templateVars holds the template variables of a device or device group and
-// converts them to cty on first use, so that devices without templates or
-// ${...} expressions skip the conversion entirely, and each device group's
-// variables are converted once per device.
+// templateVars holds the template variables of a device, device group,
+// template or template instance and converts them to cty on first use, so that
+// devices without templates or ${...} expressions skip the conversion
+// entirely. Variables derived from other variables (see derive) only hold and
+// convert the variables that differ.
 type templateVars struct {
-	rctx   *renderContext
-	label  string // error context, e.g. `group "leafs" vars`
+	rctx  *renderContext
+	label string // error context, e.g. `group "leafs" vars`
+	// native are the variables, or if base is set, the variables that differ
+	// from the variables of base
 	native map[string]any
 	device string        // name of the device rendered, for the DEVICE variable (not added if empty)
-	base   *templateVars // if set, native are overlay variables on top of the variables of base
+	base   *templateVars // if set, the variables are those of base with native replacing them
 	values map[string]cty.Value
 	err    error
 	done   bool
@@ -523,11 +560,11 @@ func (v *templateVars) get() (map[string]cty.Value, error) {
 	return v.values, v.err
 }
 
-// matchedGroup is a device group the device belongs to, with its template variables.
+// matchedGroup is a device group the device belongs to, with the variables of its templates.
 type matchedGroup struct {
 	group map[string]any
 	name  string
-	vars  *templateVars
+	scope *varScope
 }
 
 // renderDeviceConfigs is the core pipeline.
@@ -548,17 +585,45 @@ func renderDeviceConfigs(model map[string]any, fileTemplates map[string]string, 
 	// 3. Filter managed devices
 	managed := filterManagedDevices(rctx, managedDevices, managedGroups)
 
-	// 4. Process each device
+	// 4. Process each device. With variable schemas, the variables of every
+	// device are prepared and checked first, so that schema errors are
+	// reported before templates fail on the same variables.
+	var prepared []*preparedDevice
+	if len(rctx.schemas) > 0 {
+		var problems []deviceProblem
+		for _, deviceRaw := range managed {
+			device, ok := deviceRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			p, err := prepareDevice(rctx, device)
+			if err != nil {
+				return nil, fmt.Errorf("device %v: %w", p.name, err)
+			}
+			for _, err := range p.checkSchemas() {
+				problems = append(problems, deviceProblem{device: p.name, err: err})
+			}
+			prepared = append(prepared, p)
+		}
+		if err := joinDeviceProblems(problems); err != nil {
+			return nil, err
+		}
+	}
 	renderedDevices := make([]any, 0, len(managed))
 	for _, deviceRaw := range managed {
 		device, ok := deviceRaw.(map[string]any)
 		if !ok {
 			continue
 		}
-
-		rendered, err := renderSingleDevice(rctx, device)
+		var p *preparedDevice
+		if prepared != nil {
+			p, prepared = prepared[0], prepared[1:]
+		} else if p, err = prepareDevice(rctx, device); err != nil {
+			return nil, fmt.Errorf("device %v: %w", p.name, err)
+		}
+		rendered, err := p.render()
 		if err != nil {
-			return nil, fmt.Errorf("device %v: %w", getStringVal(device, "name", ""), err)
+			return nil, fmt.Errorf("device %v: %w", p.name, err)
 		}
 		renderedDevices = append(renderedDevices, rendered)
 	}
@@ -655,8 +720,12 @@ func extractRenderContext(model map[string]any, arch string, fileTemplates map[s
 	devices := getSliceVal(archConfig, "devices")
 	deviceGroups := getSliceVal(archConfig, "device_groups")
 	refErr := validateTemplateReferences(archConfig, templates)
+	schemas, schemaErr := parseTemplateSchemas(templates, fileTemplates)
 	instances, err := parseTemplateInstances(archConfig, templates, devices, deviceGroups)
-	if err := errors.Join(refErr, err); err != nil {
+	if err == nil {
+		err = checkInstanceVariables(instances, schemas)
+	}
+	if err := errors.Join(refErr, schemaErr, err); err != nil {
 		return nil, err
 	}
 
@@ -669,6 +738,7 @@ func extractRenderContext(model map[string]any, arch string, fileTemplates map[s
 		instances:       instances,
 		interfaceGroups: getSliceVal(archConfig, "interface_groups"),
 		templates:       templates,
+		schemas:         schemas,
 		fileTemplates:   fileTemplates,
 		defaultOrder:    getIntVal(getMapVal(defaultsArch, "templates"), "order", 0),
 		defaultStage:    getStringVal(getMapVal(defaultsArch, "templates"), "stage", "post"),
@@ -744,29 +814,60 @@ func deviceMatchesGroup(device map[string]any, group map[string]any) bool {
 	return containsString(deviceGroupNames, dgName) || containsString(groupDeviceNames, deviceName)
 }
 
+// preparedDevice is a device with its variables, ready to be rendered.
+type preparedDevice struct {
+	rctx    *renderContext
+	device  map[string]any
+	name    string
+	ctyVars *templateVars
+	scope   *varScope
+	groups  []matchedGroup
+	// items holds the checked variables of template instance items, computed
+	// by checkSchemas
+	items map[instanceItemKey]*templateVars
+}
+
 // renderSingleDevice processes one device through the full pipeline.
 func renderSingleDevice(rctx *renderContext, device map[string]any) (map[string]any, error) {
-	deviceName := getStringVal(device, "name", "")
+	p, err := prepareDevice(rctx, device)
+	if err != nil {
+		return nil, err
+	}
+	return p.render()
+}
 
-	// 4a. Build device variables (shallow merge), converted to cty on first use
-	deviceVars := buildDeviceVariables(rctx, device)
+// prepareDevice builds the variables of a device and its device groups.
+func prepareDevice(rctx *renderContext, device map[string]any) (*preparedDevice, error) {
+	p := &preparedDevice{rctx: rctx, device: device, name: getStringVal(device, "name", "")}
 
-	ctyVars := newTemplateVars(rctx, "converting variables", deviceVars, deviceName)
+	// 4a. Build device variables (deep merge), converted to cty on first use;
+	// templates with default variables see them below the device variables
+	levels, deviceVars, err := rctx.deviceVariables(device)
+	if err != nil {
+		return p, fmt.Errorf("variables: %w", err)
+	}
+	p.ctyVars = newTemplateVars(rctx, "converting variables", deviceVars, p.name)
+	p.scope = &varScope{rctx: rctx, device: device, levels: levels, vars: p.ctyVars}
 
 	// Device groups of this device, each with its variables on top of the device variables
-	var groups []matchedGroup
-	for _, dgRaw := range rctx.deviceGroups {
-		dg, ok := dgRaw.(map[string]any)
-		if !ok || !deviceMatchesGroup(device, dg) {
-			continue
-		}
+	for _, dg := range levels.groups {
 		name := getStringVal(dg, "name", "")
-		groupVars := mergeShallow(deviceVars, getMapVal(dg, "variables"))
-		groups = append(groups, matchedGroup{group: dg, name: name, vars: newTemplateVars(rctx, fmt.Sprintf("group %q vars", name), groupVars, deviceName)})
+		groupScope, err := p.scope.groupScope(dg)
+		if err != nil {
+			return p, fmt.Errorf("variables: %w", err)
+		}
+		p.groups = append(p.groups, matchedGroup{group: dg, name: name, scope: groupScope})
 	}
+	return p, nil
+}
+
+// render renders a prepared device.
+func (p *preparedDevice) render() (map[string]any, error) {
+	rctx, device, deviceName := p.rctx, p.device, p.name
+	ctyVars, scope, groups := p.ctyVars, p.scope, p.groups
 
 	// 4b. Process file templates
-	globalFileTmpls, err := processFileTemplates(rctx, getStringSlice(rctx.global, "templates"), ctyVars)
+	globalFileTmpls, err := processFileTemplates(rctx, getStringSlice(rctx.global, "templates"), scope)
 	if err != nil {
 		return nil, fmt.Errorf("global file templates: %w", err)
 	}
@@ -776,14 +877,14 @@ func renderSingleDevice(rctx *renderContext, device map[string]any) (map[string]
 	var groupConfigs []map[string]any
 	for _, g := range groups {
 		// Group file templates with extra group variables
-		ft, err := processFileTemplates(rctx, getStringSlice(g.group, "templates"), g.vars)
+		ft, err := processFileTemplates(rctx, getStringSlice(g.group, "templates"), g.scope)
 		if err != nil {
 			return nil, fmt.Errorf("group %q file templates: %w", g.name, err)
 		}
 		groupFileTmpls = append(groupFileTmpls, ft...)
 
 		// Group model templates
-		mt, err := processModelTemplates(rctx, getStringSlice(g.group, "templates"), g.vars)
+		mt, err := processModelTemplates(rctx, getStringSlice(g.group, "templates"), g.scope)
 		if err != nil {
 			return nil, fmt.Errorf("group %q model templates: %w", g.name, err)
 		}
@@ -796,23 +897,23 @@ func renderSingleDevice(rctx *renderContext, device map[string]any) (map[string]
 	}
 
 	// Template instances that apply to the device
-	instanceConfigs, instanceCli, err := renderTemplateInstances(rctx, deviceName, ctyVars)
+	instanceConfigs, instanceCli, err := renderTemplateInstances(rctx, deviceName, scope, p.items)
 	if err != nil {
 		return nil, err
 	}
 
-	deviceFileTmpls, err := processFileTemplates(rctx, getStringSlice(device, "templates"), ctyVars)
+	deviceFileTmpls, err := processFileTemplates(rctx, getStringSlice(device, "templates"), scope)
 	if err != nil {
 		return nil, fmt.Errorf("device file templates: %w", err)
 	}
 
 	// 4c. Process model templates
-	globalModelTmpl, err := processModelTemplates(rctx, getStringSlice(rctx.global, "templates"), ctyVars)
+	globalModelTmpl, err := processModelTemplates(rctx, getStringSlice(rctx.global, "templates"), scope)
 	if err != nil {
 		return nil, fmt.Errorf("global model templates: %w", err)
 	}
 
-	deviceModelTmpl, err := processModelTemplates(rctx, getStringSlice(device, "templates"), ctyVars)
+	deviceModelTmpl, err := processModelTemplates(rctx, getStringSlice(device, "templates"), scope)
 	if err != nil {
 		return nil, fmt.Errorf("device model templates: %w", err)
 	}
@@ -896,7 +997,7 @@ func renderSingleDevice(rctx *renderContext, device map[string]any) (map[string]
 	}
 
 	// 4g. CLI templates
-	cliTemplates, err := collectCliTemplates(rctx, device, ctyVars, groups, instanceCli)
+	cliTemplates, err := collectCliTemplates(rctx, device, scope, groups, instanceCli)
 	if err != nil {
 		return nil, fmt.Errorf("cli templates: %w", err)
 	}
@@ -918,27 +1019,7 @@ func renderSingleDevice(rctx *renderContext, device map[string]any) (map[string]
 	return output, nil
 }
 
-// buildDeviceVariables merges global, device group and device variables. GLOBAL
-// is not part of the result: varsToCty adds it as a cty value converted once per
-// render (a user variable named GLOBAL takes precedence).
-func buildDeviceVariables(rctx *renderContext, device map[string]any) map[string]any {
-	result := map[string]any{}
-	// Global variables
-	mergeShallowInto(result, getMapVal(rctx.global, "variables"))
-	// Device group variables (in order)
-	for _, dgRaw := range rctx.deviceGroups {
-		dg, ok := dgRaw.(map[string]any)
-		if !ok || !deviceMatchesGroup(device, dg) {
-			continue
-		}
-		mergeShallowInto(result, getMapVal(dg, "variables"))
-	}
-	// Device variables
-	mergeShallowInto(result, getMapVal(device, "variables"))
-	return result
-}
-
-func processFileTemplates(rctx *renderContext, templateNames []string, vars *templateVars) ([]map[string]any, error) {
+func processFileTemplates(rctx *renderContext, templateNames []string, source varSource) ([]map[string]any, error) {
 	var results []map[string]any
 	for _, name := range templateNames {
 		tmpl, ok := rctx.templates[name]
@@ -949,6 +1030,10 @@ func processFileTemplates(rctx *renderContext, templateNames []string, vars *tem
 		content, ok := rctx.fileTemplates[filePath]
 		if !ok {
 			return nil, fmt.Errorf("file template %q (path %q) not found in file_templates parameter", name, filePath)
+		}
+		vars, err := source.forTemplate(name)
+		if err != nil {
+			return nil, err
 		}
 		values, err := vars.get()
 		if err != nil {
@@ -971,7 +1056,7 @@ func processFileTemplates(rctx *renderContext, templateNames []string, vars *tem
 	return results, nil
 }
 
-func processModelTemplates(rctx *renderContext, templateNames []string, vars *templateVars) (map[string]any, error) {
+func processModelTemplates(rctx *renderContext, templateNames []string, source varSource) (map[string]any, error) {
 	merged := make(map[string]any)
 	for _, name := range templateNames {
 		tmpl, ok := rctx.templates[name]
@@ -981,6 +1066,10 @@ func processModelTemplates(rctx *renderContext, templateNames []string, vars *te
 		config := getMapVal(tmpl, "configuration")
 		if len(config) == 0 {
 			continue
+		}
+		vars, err := source.forTemplate(name)
+		if err != nil {
+			return nil, err
 		}
 		rendered, err := renderTemplateValues(config, vars)
 		if err != nil {
@@ -1204,7 +1293,7 @@ func applyDefaults(config map[string]any, defaults map[string]any) {
 // resource keys, so an entry replaces an earlier entry with the same name in
 // place (e.g. a template assigned globally and to the device, or a direct entry
 // overriding a template).
-func collectCliTemplates(rctx *renderContext, device map[string]any, vars *templateVars, groups []matchedGroup, instanceCli []any) ([]any, error) {
+func collectCliTemplates(rctx *renderContext, device map[string]any, scope *varScope, groups []matchedGroup, instanceCli []any) ([]any, error) {
 	var result []any
 	index := make(map[string]int)
 	add := func(entry any) {
@@ -1217,7 +1306,11 @@ func collectCliTemplates(rctx *renderContext, device map[string]any, vars *templ
 		result = append(result, entry)
 	}
 
-	render := func(content string, vars *templateVars) (string, error) {
+	render := func(name, content string, source varSource) (string, error) {
+		vars, err := source.forTemplate(name)
+		if err != nil {
+			return "", err
+		}
 		values, err := vars.get()
 		if err != nil {
 			return "", err
@@ -1235,7 +1328,7 @@ func collectCliTemplates(rctx *renderContext, device map[string]any, vars *templ
 		if content == "" {
 			continue
 		}
-		rendered, err := render(content, vars)
+		rendered, err := render(name, content, scope)
 		if err != nil {
 			return nil, fmt.Errorf("global cli template %q: %w", name, err)
 		}
@@ -1259,7 +1352,7 @@ func collectCliTemplates(rctx *renderContext, device map[string]any, vars *templ
 			if content == "" {
 				continue
 			}
-			rendered, err := render(content, g.vars)
+			rendered, err := render(name, content, g.scope)
 			if err != nil {
 				return nil, fmt.Errorf("group %q cli template %q: %w", dgName, name, err)
 			}
@@ -1287,7 +1380,7 @@ func collectCliTemplates(rctx *renderContext, device map[string]any, vars *templ
 		if content == "" {
 			continue
 		}
-		rendered, err := render(content, vars)
+		rendered, err := render(name, content, scope)
 		if err != nil {
 			return nil, fmt.Errorf("device cli template %q: %w", name, err)
 		}
@@ -1511,12 +1604,6 @@ func mergeShallow(base, overlay map[string]any) map[string]any {
 		result[k] = v
 	}
 	return result
-}
-
-func mergeShallowInto(dst, src map[string]any) {
-	for k, v := range src {
-		dst[k] = v
-	}
 }
 
 func normalizeToMapStringAny(val any) (map[string]any, bool) {
