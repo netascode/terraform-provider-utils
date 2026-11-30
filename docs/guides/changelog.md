@@ -7,7 +7,7 @@ description: |-
 
 # Changelog
 
-## Unreleased
+## 2.6.0
 
 - Deep merge template variables in `render_device_configs`, with the rules of `render_meraki_model`. Map variables of `global`, device groups, devices, template instances and items are now merged recursively instead of replaced, so that e.g. a device can override a single key of a map variable (`syslog: {server: 10.2.0.1}`) and keep its other keys. A map variable no longer removes the keys of a lower level (also not an empty map): set the keys to `null` to remove them, or use a list for values that must be replaced as a whole. Lists and scalar values still replace the lower-level value, and `null` replaces any value. A variable that is a different kind of value (map, list or scalar) at different levels is now an error naming the conflicting variables. `DEVICES` and `DEVICE` contain the deep merged variables
 - Add default variables (`variables` attribute of a template) to `render_device_configs`. They are deep merged below the variables the template sees otherwise and are only visible to the template itself (also when applied by a template instance), not to other templates, configuration values, interface groups, `DEVICES` or `DEVICE`
