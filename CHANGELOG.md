@@ -1,3 +1,8 @@
+## Unreleased
+
+- Fix `render_device_configs` not finding a file template whose `file` path differs only in form from its key in `file_templates` (e.g. `./templates/t.yaml.tftpl` and `templates/t.yaml.tftpl`), although the variable schema check found it: file templates are now looked up by cleaned paths when rendering, as in `render_meraki_model`
+- Explain in the error of `render_device_configs` for a file template that is not found that file templates must have the `.tftpl` extension to be loaded by modules such as nac-nxos, if its path lacks the extension
+
 ## 2.6.0
 
 - Deep merge template variables in `render_device_configs`, with the rules of `render_meraki_model`. Map variables of `global`, device groups, devices, template instances and items are now merged recursively instead of replaced, so that e.g. a device can override a single key of a map variable (`syslog: {server: 10.2.0.1}`) and keep its other keys. A map variable no longer removes the keys of a lower level (also not an empty map): set the keys to `null` to remove them, or use a list for values that must be replaced as a whole. Lists and scalar values still replace the lower-level value, and `null` replaces any value. A variable that is a different kind of value (map, list or scalar) at different levels is now an error naming the conflicting variables. `DEVICES` and `DEVICE` contain the deep merged variables

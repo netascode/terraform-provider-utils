@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -1377,21 +1376,6 @@ func renderMerakiTemplateValues(v any, vars map[string]cty.Value) (any, error) {
 	default:
 		return deepCopy(v), nil
 	}
-}
-
-// lookupFileTemplate looks up a file template by path, falling back to a
-// comparison of cleaned paths (e.g. "./data/t.yaml" matches "data/t.yaml").
-func lookupFileTemplate(fileTemplates map[string]string, path string) (string, bool) {
-	if content, ok := fileTemplates[path]; ok {
-		return content, true
-	}
-	cleaned := filepath.Clean(path)
-	for k, content := range fileTemplates {
-		if filepath.Clean(k) == cleaned {
-			return content, true
-		}
-	}
-	return "", false
 }
 
 // copyWithout returns a deep copy of m without the given key.

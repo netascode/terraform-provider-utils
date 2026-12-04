@@ -286,3 +286,52 @@ system:
 		}
 	}
 }
+
+// File templates are found by cleaned paths, as the variable schema check
+// finds them (e.g. "./templates/t.yaml.tftpl" matches "templates/t.yaml.tftpl"),
+// and a template that is not found explains the .tftpl extension modules
+// expect if its path lacks it.
+func TestRenderDeviceConfigs_FileTemplatePaths(t *testing.T) {
+	const model = `
+nxos:
+  templates:
+    - name: file_tmpl
+      type: file
+      file: %s
+  devices:
+    - name: leaf1
+      templates: [file_tmpl]
+      variables: {host: leaf-one}
+`
+	content := "system:\n  hostname: ${host}\n"
+	for _, tc := range []struct{ file, key string }{
+		{"templates/t.yaml.tftpl", "templates/t.yaml.tftpl"},
+		{"./templates/t.yaml.tftpl", "templates/t.yaml.tftpl"},
+		{"templates/t.yaml.tftpl", "./templates/t.yaml.tftpl"},
+		{"templates//t.yaml.tftpl", "templates/t.yaml.tftpl"},
+	} {
+		result, err := renderDeviceConfigs(mustYamlModel(t, fmt.Sprintf(model, tc.file)), map[string]string{tc.key: content}, nil, nil, nil, false)
+		if err != nil {
+			t.Fatalf("file %q, key %q: %v", tc.file, tc.key, err)
+		}
+		system := getMapVal(getMapVal(renderedDevice(t, result, "leaf1"), "configuration"), "system")
+		if got := getStringVal(system, "hostname", ""); got != "leaf-one" {
+			t.Errorf("file %q, key %q: hostname = %q, want leaf-one", tc.file, tc.key, got)
+		}
+	}
+	const hint = "file templates must have the .tftpl extension"
+	for file, wantHint := range map[string]bool{
+		"templates/t.yaml":       true,
+		"templates/other.tftpl":  false,
+		"templates/t.yaml.tftpl": false,
+	} {
+		fileTemplates := map[string]string{"templates/t.yml.tftpl": content}
+		_, err := renderDeviceConfigs(mustYamlModel(t, fmt.Sprintf(model, file)), fileTemplates, nil, nil, nil, false)
+		if err == nil || !strings.Contains(err.Error(), "not found in file_templates parameter") {
+			t.Fatalf("file %q: error = %v, want not found", file, err)
+		}
+		if got := strings.Contains(err.Error(), hint); got != wantHint {
+			t.Errorf("file %q: error = %v, hint %v, want hint %v", file, err, got, wantHint)
+		}
+	}
+}

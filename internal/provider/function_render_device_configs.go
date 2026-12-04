@@ -1027,9 +1027,9 @@ func processFileTemplates(rctx *renderContext, templateNames []string, source va
 			continue
 		}
 		filePath := getStringVal(tmpl, "file", "")
-		content, ok := rctx.fileTemplates[filePath]
+		content, ok := lookupFileTemplate(rctx.fileTemplates, filePath)
 		if !ok {
-			return nil, fmt.Errorf("file template %q (path %q) not found in file_templates parameter", name, filePath)
+			return nil, fmt.Errorf("file template %q (path %q) not found in file_templates parameter%s", name, filePath, fileTemplateHint(filePath))
 		}
 		vars, err := source.forTemplate(name)
 		if err != nil {
@@ -1054,6 +1054,16 @@ func processFileTemplates(rctx *renderContext, templateNames []string, source va
 		}
 	}
 	return results, nil
+}
+
+// fileTemplateHint explains a file template that was not found if its path
+// lacks the .tftpl extension, as modules such as nac-nxos only load file
+// templates with that extension.
+func fileTemplateHint(path string) string {
+	if strings.HasSuffix(path, ".tftpl") {
+		return ""
+	}
+	return " (file templates must have the .tftpl extension to be loaded by modules such as nac-nxos)"
 }
 
 func processModelTemplates(rctx *renderContext, templateNames []string, source varSource) (map[string]any, error) {
