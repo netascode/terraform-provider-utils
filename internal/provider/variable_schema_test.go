@@ -231,6 +231,8 @@ func TestVariableSchema_ParseErrors(t *testing.T) {
 		`{peer: include('p')}`:                 `peer: include "p" is not defined in the variable_schema`,
 		`{peer: include('vlan'), vlan: int()}`: `peer: "vlan" is a variable, not an include`,
 		`{DEVICE: str()}`:                      `"DEVICE" is a built-in variable and cannot be declared`,
+		`{ITEMS: {name: str()}}`:               `"ITEMS" is a built-in variable and cannot be declared`,
+		`{GLOBAL: 1}`:                          `"GLOBAL" is a built-in variable and cannot be declared`,
 		`{vlan: 1}`:                            `vlan: must be a Yamale expression (a variable) or a map (an include)`,
 		`[a]`:                                  `must be a map of variables and includes`,
 	} {

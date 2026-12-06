@@ -13,6 +13,7 @@ description: |-
 - Remove the template functions `strlen` and `regexreplace` of `render_device_configs` and `render_meraki_model`, which Terraform and OpenTofu do not have: use `length`, which counts the characters of a string the same way, and `replace` with the pattern surrounded by slashes, e.g. `replace(name, "/(.{4})(.{4})(.{4})/", "$1.$2.$3")` instead of `regexreplace(name, "(.{4})(.{4})(.{4})", "$1.$2.$3")`
 - Fix the description of the IP network template functions: like Terraform, `cidrhost`, `cidrsubnet` and `cidrsubnets` report host and subnet numbers that do not fit the prefix as errors; unlike Terraform, also negative subnet numbers and prefix extensions of `cidrsubnet`
 - Check missing and null values of the `subset`, `day` and `timestamp` validators of variable schemas as Yamale (nac-validate) does: a `subset` is optional and may be null only with `allow_empty=True`, whatever its `required` and `none` keywords say (a missing `subset(..., required=False)` was accepted, and a missing `subset(..., allow_empty=True)` reported as required before), and a null value of a required `day`, `timestamp` or `subset` is an error (`'None' is not a day.`, `'subset' may not be an empty set.`)
+- Report an include of a variable schema named like a built-in variable (`GLOBAL`, `DEVICES`, `DEVICE` or `ITEMS`) as an error, as nac-validate does, not only a variable of that name
 - Fix the description of conditionals in templates: errors are only reported for the selected branch, while both branches are evaluated
 
 ## 2.7.0

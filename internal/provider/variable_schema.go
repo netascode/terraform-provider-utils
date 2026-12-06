@@ -150,12 +150,13 @@ func parseVariableSchema(raw any) (*variableSchema, error) {
 	expressions := map[string]*vsValidator{}
 	includes := map[string]any{}
 	for _, name := range names {
+		// Neither a variable nor an include, as in nac-validate
+		if builtinVariables[name] {
+			errs = append(errs, fmt.Sprintf("%q is a built-in variable and cannot be declared", name))
+			continue
+		}
 		switch entry := m[name].(type) {
 		case string:
-			if builtinVariables[name] {
-				errs = append(errs, fmt.Sprintf("%q is a built-in variable and cannot be declared", name))
-				continue
-			}
 			v, err := parseVSExpression(entry)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", name, err))
