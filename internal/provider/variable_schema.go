@@ -60,7 +60,7 @@ import (
 
 // builtinVariables are the variables the renderer adds, which a variable schema
 // cannot declare and templates may use without declaring them.
-var builtinVariables = map[string]bool{"GLOBAL": true, "DEVICES": true, "DEVICE": true}
+var builtinVariables = map[string]bool{"GLOBAL": true, "DEVICES": true, "DEVICE": true, "ITEMS": true}
 
 // vsAliases maps the class names of Yamale validators to their tags.
 var vsAliases = map[string]string{
