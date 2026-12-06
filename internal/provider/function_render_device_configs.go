@@ -63,6 +63,9 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"in increasing order of precedence (`global`, device groups, template instances, device templates, then the device's `cli_templates`), " +
 			"e.g. a template assigned both to `global` and to the device is only rendered once, and a device's `cli_templates` entry replaces a template of the same name.\n\n" +
 			"~> This function is intended for use within the [Network as Code](https://netascode.cisco.com/) Terraform modules and is not intended for standalone use.\n\n" +
+			"String values of model templates, configuration values and interface group configurations are rendered as templates " +
+			"if they contain a template interpolation (`${...}`) or directive (`%{...}`), e.g. `%{ if enabled }on%{ else }off%{ endif }`; " +
+			"`$${` and `%%{` are a literal `${` and `%{`.\n\n" +
 			"## Template Variables\n\n" +
 			"The following variables are available inside `${}` template expressions in model templates, " +
 			"file templates, CLI templates, configuration values and interface group configurations:\n\n" +
@@ -132,7 +135,9 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"and a `set` directive within a `for` directive is evaluated per iteration, e.g. `%{ for i, s in spines }%{ set port = i + 1 }...%{ endfor }`. " +
 			"Whitespace is stripped with `~` as with other directives, and `%%{` is a literal `%{`. " +
 			"A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables. " +
-			"A value consisting of a `set` directive and an interpolation is a string (e.g. `%{ set n = vlan + 1000 }${n}`), not the value of the interpolation. " +
+			"The keywords `if`, `else`, `endif`, `for`, `endfor` and `in` and the literals `null`, `true` and `false` cannot be set. " +
+			"A value consisting of a `set` directive and an interpolation is a string template: the interpolation must be a string, number or bool " +
+			"(e.g. `%{ set n = vlan + 1000 }${n}` is the string `1010`), lists and objects are an error. " +
 			"`set` directives in string templates within expressions (e.g. `${\"%{ set x = 1 }\"}`) are not supported.\n\n" +
 			"## Template Functions\n\n" +
 			"The following functions are available inside `${}` template expressions in model templates, " +
@@ -1106,9 +1111,10 @@ func processModelTemplates(rctx *renderContext, templateNames []string, source v
 	return merged, nil
 }
 
-// renderTemplateValues walks a native value tree and renders HCL template
-// expressions in string values. Non-string values are returned unchanged.
-// Variables are only converted if a string contains a template expression.
+// renderTemplateValues walks a native value tree and renders the string values
+// containing a template interpolation (${...}) or directive (%{...}), e.g.
+// "%{ if x }a%{ else }b%{ endif }". Other values are returned unchanged.
+// Variables are only converted if a string contains a template.
 func renderTemplateValues(v any, vars *templateVars) (any, error) {
 	switch val := v.(type) {
 	case map[string]any:
@@ -1132,7 +1138,7 @@ func renderTemplateValues(v any, vars *templateVars) (any, error) {
 		}
 		return result, nil
 	case string:
-		if !strings.Contains(val, "${") {
+		if !deviceModelTemplate(val) {
 			return val, nil
 		}
 		values, err := vars.get()

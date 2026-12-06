@@ -41,7 +41,7 @@ func renderHCLTemplate(tmpl string, vars map[string]cty.Value) (string, error) {
 // renderHCLTemplateWithFunctions is renderHCLTemplate with a different set of
 // functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (string, error) {
-	expr, err := parseTemplate(tmpl, "template")
+	parsed, err := parseTemplate(tmpl, "template")
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +51,7 @@ func renderHCLTemplateWithFunctions(tmpl string, vars map[string]cty.Value, func
 		Functions: funcs,
 	}
 
-	val, diags := expr.Value(ctx)
+	val, diags := parsed.value(ctx)
 	if diags.HasErrors() {
 		return "", fmt.Errorf("evaluating template: %s", diags.Error())
 	}
@@ -74,7 +74,7 @@ func renderHCLTemplateValue(tmpl string, vars map[string]cty.Value) (any, error)
 // renderHCLTemplateValueWithFunctions is renderHCLTemplateValue with a
 // different set of functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (any, error) {
-	expr, err := parseTemplate(tmpl, "template")
+	parsed, err := parseTemplate(tmpl, "template")
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value,
 		Functions: funcs,
 	}
 
-	val, diags := expr.Value(ctx)
+	val, diags := parsed.value(ctx)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("evaluating template: %s", diags.Error())
 	}

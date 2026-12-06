@@ -139,7 +139,9 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"and a `set` directive within a `for` directive is evaluated per iteration, e.g. `%{ for i, s in spines }%{ set port = i + 1 }...%{ endfor }`. " +
 			"Whitespace is stripped with `~` as with other directives, and `%%{` is a literal `%{`. " +
 			"A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables. " +
-			"A value consisting of a `set` directive and an interpolation is a string (e.g. `%{ set n = vlan + 1000 }${n}`), not the value of the interpolation. " +
+			"The keywords `if`, `else`, `endif`, `for`, `endfor` and `in` and the literals `null`, `true` and `false` cannot be set. " +
+			"A value consisting of a `set` directive and an interpolation is a string template: the interpolation must be a string, number or bool " +
+			"(e.g. `%{ set n = vlan + 1000 }${n}` is the string `1010`), lists and objects are an error. " +
 			"`set` directives in string templates within expressions (e.g. `${\"%{ set x = 1 }\"}`) are not supported.\n\n" +
 			"## Template Functions\n\n" +
 			"The following functions are available inside `${}` template expressions in model and file templates:\n\n" +
@@ -1355,9 +1357,9 @@ func merakiTemplateList(names []string) string {
 
 // renderMerakiTemplateValues walks a native value tree and renders every string
 // value containing a template interpolation (${...}) or directive (%{...}),
-// returning a new value tree. Unlike renderTemplateValues, directives such as
-// "%{ if x }a%{ else }b%{ endif }" are rendered as well, matching the behaviour
-// of rendering the whole template with Terraform's templatestring().
+// returning a new value tree. Directives such as "%{ if x }a%{ else }b%{ endif }"
+// are rendered as well, matching the behaviour of rendering the whole template
+// with Terraform's templatestring().
 func renderMerakiTemplateValues(v any, vars map[string]cty.Value) (any, error) {
 	switch val := v.(type) {
 	case map[string]any:

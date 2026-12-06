@@ -21,10 +21,12 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // Templates are parsed with parseTemplate, which adds the set directive to the
@@ -49,20 +51,47 @@ var setDirectivePattern = regexp.MustCompile(`%\{~?\s*set\b`)
 // templateStartPos is the position of the first character of a template.
 var templateStartPos = hcl.Pos{Line: 1, Column: 1, Byte: 0}
 
+// reservedSetNames are names a set directive cannot bind: the keywords of
+// template directives and for expressions and the literals of HCL.
+var reservedSetNames = map[string]bool{
+	"if": true, "else": true, "endif": true, "for": true, "endfor": true, "in": true,
+	"null": true, "true": true, "false": true,
+}
+
+// templateEdit is a change of the rewrite: the bytes [origStart, origEnd) of
+// the template are replaced by the bytes [newStart, newEnd) of the rewritten
+// template. Edits never contain newlines.
+type templateEdit struct {
+	origStart, origEnd int
+	newStart, newEnd   int
+}
+
 // rewriteSetDirectives rewrites the set directives of a template to for
-// directives (see above). Templates the lexer reports errors for are returned
-// unchanged, as parsing them reports the errors.
-func rewriteSetDirectives(src []byte, filename string) ([]byte, error) {
+// directives (see above) and returns the rewritten template with its edits,
+// in order. Templates the lexer reports errors for are returned unchanged, as
+// parsing them reports the errors.
+func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, error) {
 	if !setDirectivePattern.Match(src) {
-		return src, nil
+		return src, nil, nil
 	}
 	tokens, diags := hclsyntax.LexTemplate(src, filename, templateStartPos)
 	if diags.HasErrors() {
-		return src, nil
+		return src, nil, nil
 	}
 
 	var out bytes.Buffer
+	var edits []templateEdit
 	last := 0 // offset of the first byte of src not yet written to out
+	// replace writes the template up to orig, then text in place of the bytes
+	// [orig, origEnd)
+	replace := func(orig, origEnd int, text string) {
+		out.Write(src[last:orig])
+		edit := templateEdit{origStart: orig, origEnd: origEnd, newStart: out.Len()}
+		out.WriteString(text)
+		edit.newEnd = out.Len()
+		edits = append(edits, edit)
+		last = origEnd
+	}
 	// open holds the number of open set directives per enclosing block: the
 	// template, then the open if and for directives
 	open := []int{0}
@@ -70,16 +99,14 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, error) {
 		if open[frame] == 0 {
 			return
 		}
-		out.Write(src[last:at])
-		last = at
-		for ; open[frame] > 0; open[frame]-- {
-			// The endfor directive strips whitespace like the directive that
-			// follows it, which is then preceded by a directive instead
-			out.Write(control)
-			out.WriteString(" endfor }")
-		}
+		// The endfor directives strip whitespace like the directive that
+		// follows them, which is then preceded by a directive instead
+		endfor := string(control) + " endfor }"
+		replace(at, at, strings.Repeat(endfor, open[frame]))
+		open[frame] = 0
 	}
 
+	eof := len(src) // where the set directives of open blocks are closed
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 		if tok.Type != hclsyntax.TokenTemplateInterp && tok.Type != hclsyntax.TokenTemplateControl {
@@ -87,7 +114,10 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, error) {
 		}
 		end := matchingSequenceEnd(tokens, i)
 		if end < 0 {
-			return src, nil // unterminated sequence, reported by the parser
+			// Unterminated sequence, reported by the parser: close the set
+			// directives before it, so that it is not part of their expressions
+			eof = tok.Range.Start.Byte
+			break
 		}
 		if tok.Type == hclsyntax.TokenTemplateControl && i+1 < end && tokens[i+1].Type == hclsyntax.TokenIdent {
 			keyword := tokens[i+1]
@@ -104,16 +134,15 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, error) {
 				}
 			case "set":
 				if err := checkSetDirective(src, filename, tokens[i:end+1]); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
-				equals := tokens[i+3]
+				equals, seqEnd := tokens[i+3], tokens[end]
+				// "set" and "for" have the same length, so that it needs no edit
 				out.Write(src[last:keyword.Range.Start.Byte])
 				out.WriteString("for")
-				out.Write(src[keyword.Range.End.Byte:equals.Range.Start.Byte])
-				out.WriteString(" in [")
-				out.Write(src[equals.Range.End.Byte:tokens[end].Range.Start.Byte])
-				out.WriteString("]")
-				last = tokens[end].Range.Start.Byte
+				last = keyword.Range.End.Byte
+				replace(equals.Range.Start.Byte, equals.Range.End.Byte, " in [")
+				replace(seqEnd.Range.Start.Byte, seqEnd.Range.Start.Byte, "]")
 				open[len(open)-1]++
 			}
 		}
@@ -122,13 +151,13 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, error) {
 	// Close the set directives of blocks left open (the parser reports the
 	// missing end directives) and of the template
 	for frame := len(open) - 1; frame >= 0; frame-- {
-		closeSets(len(src), []byte("%{"), frame)
+		closeSets(eof, []byte("%{"), frame)
 	}
-	if last == 0 {
-		return src, nil
+	if len(edits) == 0 {
+		return src, nil, nil
 	}
 	out.Write(src[last:])
-	return out.Bytes(), nil
+	return out.Bytes(), edits, nil
 }
 
 // matchingSequenceEnd returns the index of the token ending the interpolation
@@ -157,6 +186,9 @@ func checkSetDirective(src []byte, filename string, tokens hclsyntax.Tokens) err
 	if len(tokens) < 5 || tokens[2].Type != hclsyntax.TokenIdent || tokens[3].Type != hclsyntax.TokenEqual {
 		return fmt.Errorf("invalid set directive at %s: expected %%{ set name = expression }", rng)
 	}
+	if name := string(tokens[2].Bytes); reservedSetNames[name] {
+		return fmt.Errorf("invalid set directive at %s: %q is a reserved word and cannot be set", rng, name)
+	}
 	equals, end := tokens[3], tokens[len(tokens)-1]
 	exprSrc := src[equals.Range.End.Byte:end.Range.Start.Byte]
 	if len(bytes.TrimSpace(exprSrc)) == 0 {
@@ -168,10 +200,73 @@ func checkSetDirective(src []byte, filename string, tokens hclsyntax.Tokens) err
 	return nil
 }
 
-// parsedTemplate is the result of parsing a template.
-type parsedTemplate struct {
+// hclTemplate is a parsed template. Diagnostics of the rewritten template are
+// reported at the positions of the template as written (see originalPos).
+type hclTemplate struct {
 	expr hclsyntax.Expression
-	err  error
+	// rewritten is the template with set directives rewritten, edits are the
+	// changes (both nil if the template has no set directives)
+	rewritten []byte
+	edits     []templateEdit
+}
+
+// value evaluates the template.
+func (t *hclTemplate) value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
+	value, diags := t.expr.Value(ctx)
+	return value, t.originalDiagnostics(diags)
+}
+
+// originalDiagnostics returns diags with the ranges of the rewritten template
+// replaced by the ranges of the template as written.
+func (t *hclTemplate) originalDiagnostics(diags hcl.Diagnostics) hcl.Diagnostics {
+	if len(t.edits) == 0 || len(diags) == 0 {
+		return diags
+	}
+	result := make(hcl.Diagnostics, len(diags))
+	for i, d := range diags {
+		copied := *d
+		copied.Subject = t.originalRange(d.Subject)
+		copied.Context = t.originalRange(d.Context)
+		result[i] = &copied
+	}
+	return result
+}
+
+func (t *hclTemplate) originalRange(r *hcl.Range) *hcl.Range {
+	if r == nil {
+		return nil
+	}
+	return &hcl.Range{Filename: r.Filename, Start: t.originalPos(r.Start), End: t.originalPos(r.End)}
+}
+
+// originalPos returns the position in the template as written of a position in
+// the rewritten template. A position within an edit is mapped to the replaced
+// bytes, or to the position of an insertion. As edits never contain newlines,
+// the line stays the same, and only edits on the same line move the column.
+func (t *hclTemplate) originalPos(p hcl.Pos) hcl.Pos {
+	if p.Byte < 0 || p.Byte > len(t.rewritten) {
+		return p
+	}
+	lineStart := bytes.LastIndexByte(t.rewritten[:p.Byte], '\n') + 1
+	shift, columnShift := 0, 0 // bytes added before p, in total and on its line
+	for _, e := range t.edits {
+		if p.Byte < e.newStart {
+			break
+		}
+		added := (e.newEnd - e.newStart) - (e.origEnd - e.origStart)
+		if p.Byte < e.newEnd {
+			within := min(p.Byte-e.newStart, e.origEnd-e.origStart)
+			if e.newStart >= lineStart {
+				columnShift += p.Byte - e.newStart - within
+			}
+			return hcl.Pos{Line: p.Line, Column: p.Column - columnShift, Byte: e.origStart + within}
+		}
+		shift += added
+		if e.newStart >= lineStart {
+			columnShift += added
+		}
+	}
+	return hcl.Pos{Line: p.Line, Column: p.Column - columnShift, Byte: p.Byte - shift}
 }
 
 type templateCacheKey struct {
@@ -183,46 +278,57 @@ type templateCacheKey struct {
 // full, it is emptied.
 const templateCacheLimit = 10000
 
+// cachedTemplate is a parsed template or the error parsing it.
+type cachedTemplate struct {
+	tmpl *hclTemplate
+	err  error
+}
+
 // templateCache keeps parsed templates by source, as the same templates are
 // rendered for many devices (and template instance items) and parsing is more
 // expensive than evaluating most templates. Parsed templates are only read
 // when evaluated, so that they can be shared by concurrent function calls.
 var templateCache = struct {
 	sync.Mutex
-	entries map[templateCacheKey]parsedTemplate
-}{entries: make(map[templateCacheKey]parsedTemplate)}
+	entries map[templateCacheKey]cachedTemplate
+}{entries: make(map[templateCacheKey]cachedTemplate)}
 
 // parseTemplate parses an HCL template with set directives (see
 // rewriteSetDirectives). Parsed templates and parse errors are cached.
 // filename names the template in error messages.
-func parseTemplate(src, filename string) (hclsyntax.Expression, error) {
+func parseTemplate(src, filename string) (*hclTemplate, error) {
 	key := templateCacheKey{filename: filename, src: src}
 	templateCache.Lock()
-	parsed, ok := templateCache.entries[key]
+	cached, ok := templateCache.entries[key]
 	templateCache.Unlock()
 	if ok {
-		return parsed.expr, parsed.err
+		return cached.tmpl, cached.err
 	}
 
-	parsed = parseTemplateUncached(src, filename)
+	cached.tmpl, cached.err = parseTemplateUncached(src, filename)
 
 	templateCache.Lock()
 	if len(templateCache.entries) >= templateCacheLimit {
-		templateCache.entries = make(map[templateCacheKey]parsedTemplate)
+		templateCache.entries = make(map[templateCacheKey]cachedTemplate)
 	}
-	templateCache.entries[key] = parsed
+	templateCache.entries[key] = cached
 	templateCache.Unlock()
-	return parsed.expr, parsed.err
+	return cached.tmpl, cached.err
 }
 
-func parseTemplateUncached(src, filename string) parsedTemplate {
-	rewritten, err := rewriteSetDirectives([]byte(src), filename)
+func parseTemplateUncached(src, filename string) (*hclTemplate, error) {
+	rewritten, edits, err := rewriteSetDirectives([]byte(src), filename)
 	if err != nil {
-		return parsedTemplate{err: fmt.Errorf("parsing template: %w", err)}
+		return nil, fmt.Errorf("parsing template: %w", err)
+	}
+	tmpl := &hclTemplate{edits: edits}
+	if edits != nil {
+		tmpl.rewritten = rewritten
 	}
 	expr, diags := hclsyntax.ParseTemplate(rewritten, filename, templateStartPos)
 	if diags.HasErrors() {
-		return parsedTemplate{err: fmt.Errorf("parsing template: %s", diags.Error())}
+		return nil, fmt.Errorf("parsing template: %s", tmpl.originalDiagnostics(diags).Error())
 	}
-	return parsedTemplate{expr: expr}
+	tmpl.expr = expr
+	return tmpl, nil
 }

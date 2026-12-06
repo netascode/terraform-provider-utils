@@ -102,12 +102,44 @@ func TestSetDirectiveErrors(t *testing.T) {
 		{"extra tokens", `%{ set x = 1 2 }`, `invalid set directive at template:1,1-17:`},
 		{"unclosed block", `%{ if true }%{ set x = 1 }${x}`, `endif`},
 		{"in string template", `${"%{ set x = 1 }${x}"}`, `"set" is not a valid template control keyword`},
-		{"line numbers kept", "a\n%{ set x = 1 }\nb ${x + \"a\"}", `template:3,`},
+		{"line numbers kept", "a\n%{ set x = 1 }\nb ${x + \"a\"}", `template:3,9-12:`},
+		{"reserved name", `%{ set in = 1 }`, `invalid set directive at template:1,1-16: "in" is a reserved word and cannot be set`},
+		{"reserved literal", `%{ set null = 1 }`, `"null" is a reserved word`},
+		{"unclosed interpolation", `%{ set x = 1 }${x`, `Unclosed template interpolation sequence`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := renderSetTemplate(t, tc.src, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Errors are reported at the positions of the template as written, not of
+// the rewritten template.
+func TestSetDirectiveErrorPositions(t *testing.T) {
+	for _, tc := range []struct {
+		name, src, at string // at is the text the error must point to
+		line          int
+	}{
+		{"after set", `%{ set x = 1 }${x + "a"}`, `"a"`, 1},
+		{"in set expression", `%{ set x = 1 + "a" }${x}`, `"a"`, 1},
+		{"after endfor added before else", `%{ if true }a%{ else }%{ set y = 2 }%{ endif }${y}`, `y}`, 1},
+		{"after inserted endfor and set", `%{ for i in [1] }%{ set a = i }%{ endfor }${a}`, `a}`, 1},
+		{"parse error", `%{ set x = 1 }${x +}`, `}`, 1},
+		{"next line", "%{ set x = 1 }\n  ${x + \"a\"}", `"a"`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := renderSetTemplate(t, tc.src, nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			at := strings.LastIndex(tc.src, tc.at)
+			column := at - strings.LastIndex(tc.src[:at], "\n")
+			want := fmt.Sprintf("template:%d,%d-", tc.line, column)
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want position %q", err, want)
 			}
 		})
 	}
@@ -148,16 +180,35 @@ func TestParseTemplateCache(t *testing.T) {
 		t.Errorf("errors %v and %v", err1, err2)
 	}
 
-	for i := 0; i <= templateCacheLimit; i++ {
+	// A full cache is emptied before the next template is added
+	templateCache.Lock()
+	templateCache.entries = make(map[templateCacheKey]cachedTemplate)
+	templateCache.Unlock()
+	if first, err = parseTemplate(src, "template"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < templateCacheLimit; i++ {
 		if _, err := parseTemplate(fmt.Sprintf("limit %d", i), "template"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	templateCache.Lock()
+	full := len(templateCache.entries)
+	templateCache.Unlock()
+	if again, _ := parseTemplate(src, "template"); again != first || full != templateCacheLimit {
+		t.Fatalf("expected a full cache (%d of %d templates) with the first template", full, templateCacheLimit)
+	}
+	if _, err := parseTemplate("limit overflow", "template"); err != nil {
+		t.Fatal(err)
+	}
+	templateCache.Lock()
 	size := len(templateCache.entries)
 	templateCache.Unlock()
-	if size > templateCacheLimit {
-		t.Errorf("cache holds %d templates, more than %d", size, templateCacheLimit)
+	if size != 1 {
+		t.Errorf("cache holds %d templates after it was full, want 1", size)
+	}
+	if again, _ := parseTemplate(src, "template"); again == first {
+		t.Error("expected the first template to be parsed again after the cache was emptied")
 	}
 }
 
@@ -250,6 +301,54 @@ system:
 	if got := renderedCli(t, result, "leaf1", "cli_tmpl"); got != "hostname LEAF1-1" {
 		t.Errorf("cli = %q", got)
 	}
+}
+
+// Values with directives but without interpolations are rendered, in model
+// templates, configuration values and interface group configurations, and
+// count as template sources of a variable schema.
+func TestRenderDeviceConfigs_DirectiveOnlyValues(t *testing.T) {
+	result := mustRenderDeviceConfigs(t, `
+nxos:
+  templates:
+    - name: t
+      type: model
+      variable_schema:
+        enabled: bool()
+      configuration:
+        system:
+          location: '%{ if enabled }on%{ else }off%{ endif }'
+          contact: '%{ set n = DEVICE.name }%{ for c in split("", n) }%{ if c == "1" }one%{ endif }%{ endfor }'
+  devices:
+    - name: leaf1
+      templates: [t]
+      variables: {enabled: false, label: x}
+      configuration:
+        system:
+          hostname: '%{ if label == "x" }device-x%{ endif }'
+          literal: '%%{ not a directive }'
+`)
+	for attr, want := range map[string]string{"location": "off", "contact": "one", "hostname": "device-x", "literal": "%{ not a directive }"} {
+		if got := renderedSystem(t, result, "leaf1", attr); got != want {
+			t.Errorf("%s = %q, want %q", attr, got, want)
+		}
+	}
+
+	err := renderDeviceConfigsError(t, `
+nxos:
+  templates:
+    - name: t
+      type: model
+      variable_schema:
+        enabled: bool()
+      configuration:
+        system:
+          location: '%{ if undeclared }on%{ endif }'
+  devices:
+    - name: leaf1
+      templates: [t]
+      variables: {enabled: true}
+`)
+	assertErrorContains(t, err, `template "t" uses variable "undeclared", which its variable_schema does not declare`)
 }
 
 // The expressions of set directives may only reference declared variables.
