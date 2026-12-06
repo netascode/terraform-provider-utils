@@ -104,7 +104,7 @@ var lengthFunc = function.New(&function.Spec{
 		case ty.IsObjectType():
 			return cty.NumberIntVal(int64(len(ty.AttributeTypes()))), nil
 		case ty == cty.String:
-			// Counts grapheme clusters, like strlen
+			// Counts grapheme clusters (stdlib.Strlen)
 			return stdlib.Strlen(v)
 		case ty.IsListType() || ty.IsSetType() || ty.IsMapType():
 			return v.Length(), nil

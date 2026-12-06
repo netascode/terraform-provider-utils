@@ -49,7 +49,7 @@ The following functions are available inside `${}` template expressions in model
 
 **Numeric:** `abs`, `ceil`, `floor`, `log`, `max`, `min`, `parseint`, `pow`, `signum`, `sum`
 
-**String:** `chomp`, `endswith`, `format`, `formatlist`, `indent`, `join`, `lower`, `regex`, `regexall`, `regexreplace`, `replace`, `sort`, `split`, `startswith`, `strcontains`, `strlen`, `substr`, `title`, `trim`, `trimprefix`, `trimsuffix`, `trimspace`, `upper`
+**String:** `chomp`, `endswith`, `format`, `formatlist`, `indent`, `join`, `lower`, `regex`, `regexall`, `replace`, `sort`, `split`, `startswith`, `strcontains`, `substr`, `title`, `trim`, `trimprefix`, `trimsuffix`, `trimspace`, `upper`
 
 `replace` replaces all matches of a regular expression if the search string is surrounded by slashes, e.g. `replace(name, "/^Ethernet/", "eth")`, as in Terraform and OpenTofu.
 

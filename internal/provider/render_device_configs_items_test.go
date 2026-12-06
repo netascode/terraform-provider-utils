@@ -445,7 +445,7 @@ nxos:
       content: "vlan ${vlan_id}"
     - name: dump
       type: cli
-      content: '${join(",", [for n in ITEMS.network : "${n.name}:${jsonencode(n.variables.vlan_id)}:${jsonencode(try(n.variables.gateway, null))}:${strlen(try(n.variables.desc, ""))}"])}'
+      content: '${join(",", [for n in ITEMS.network : "${n.name}:${jsonencode(n.variables.vlan_id)}:${jsonencode(try(n.variables.gateway, null))}:${length(try(n.variables.desc, ""))}"])}'
     - name: lookup
       type: cli
       content: '${join(",", [for n in ITEMS.network : n.name if contains([101, 102], n.variables.vlan_id)])}'

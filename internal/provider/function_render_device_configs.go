@@ -156,7 +156,7 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"file templates, and CLI templates:\n\n" +
 			"**Numeric:** `abs`, `ceil`, `floor`, `log`, `max`, `min`, `parseint`, `pow`, `signum`, `sum`\n\n" +
 			"**String:** `chomp`, `endswith`, `format`, `formatlist`, `indent`, `join`, `lower`, `regex`, " +
-			"`regexall`, `regexreplace`, `replace`, `sort`, `split`, `startswith`, `strcontains`, `strlen`, " +
+			"`regexall`, `replace`, `sort`, `split`, `startswith`, `strcontains`, " +
 			"`substr`, `title`, `trim`, `trimprefix`, `trimsuffix`, `trimspace`, `upper`\n\n" +
 			"`replace` replaces all matches of a regular expression if the search string is surrounded by slashes, e.g. `replace(name, \"/^Ethernet/\", \"eth\")`, as in Terraform and OpenTofu.\n\n" +
 			"**Collection:** `chunklist`, `coalesce`, `coalescelist`, `compact`, `concat`, `contains`, " +
