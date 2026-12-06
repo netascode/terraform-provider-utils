@@ -40,10 +40,13 @@ type templateInstance struct {
 // templateInstanceItem is one rendering of a template instance. An instance
 // without `items` has a single implicit item applying to all its targets.
 type templateInstanceItem struct {
+	index     int             // index in items, -1 for the implicit item
+	name      string          // name of the item, empty if it has none
 	label     string          // e.g. "items[2]" or "items[name=esx01]", empty for the implicit item
 	cliName   string          // suffix of CLI template names, e.g. "items[2]" or "esx01", empty for the implicit item
 	targets   map[string]bool // nil: all targets of the instance
 	variables map[string]any
+	merged    map[string]any // instance and item variables deep merged (for ITEMS)
 }
 
 var (
@@ -253,7 +256,8 @@ func parseTemplateInstances(archConfig map[string]any, templates map[string]map[
 		// No items (or null): a single implicit item for all targets
 		itemsRaw, hasItems := m["items"]
 		if !hasItems || itemsRaw == nil {
-			inst.items = []templateInstanceItem{{}}
+			merged, _ := mergeVariables(inst.variables, nil)
+			inst.items = []templateInstanceItem{{index: -1, merged: merged}}
 			instances = append(instances, inst)
 			continue
 		}
@@ -271,10 +275,12 @@ func parseTemplateInstances(archConfig map[string]any, templates map[string]map[
 				continue
 			}
 			item := templateInstanceItem{
+				index:   j,
 				label:   fmt.Sprintf("items[%d]", j),
 				cliName: fmt.Sprintf("items[%d]", j),
 			}
 			if itemName := templateInstanceName(im); itemName != "" {
+				item.name = itemName
 				item.label = fmt.Sprintf("items[name=%s]", itemName)
 				item.cliName = itemName
 				itemPath = path + "." + item.label
@@ -288,6 +294,14 @@ func parseTemplateInstances(archConfig map[string]any, templates map[string]map[
 			cliNames[item.cliName] = true
 			v.unknownKeys(im, templateInstanceItemKeys, itemPath)
 			item.variables = v.variables(im, itemPath)
+			// Instance and item variables of different kinds are reported for
+			// every item, also items not rendered on any device, as ITEMS
+			// contains all items
+			merged, err := mergeVariables(inst.variables, item.variables)
+			if err != nil {
+				v.errorf("%s: variables: %v", itemPath, err)
+			}
+			item.merged = merged
 
 			itemDevices := v.stringList(im, "devices", itemPath)
 			itemGroups := v.stringList(im, "device_groups", itemPath)
@@ -484,7 +498,7 @@ func instanceItemVars(rctx *renderContext, inst *templateInstance, item *templat
 
 // renderTemplateInstances renders the template instances that apply to a
 // device, in instance and item order. Each item sees the device variables
-// (including GLOBAL, DEVICES and DEVICE), the instance variables and the item
+// (including GLOBAL, DEVICES, DEVICE and ITEMS), the instance variables and the item
 // variables, deep merged in increasing order of precedence, with the default
 // variables of its template below them; only the variables that differ from
 // the device variables are converted per item. It returns the configurations
@@ -569,4 +583,105 @@ func renderTemplateInstances(rctx *renderContext, deviceName string, scope *varS
 		}
 	}
 	return configs, cliTemplates, nil
+}
+
+// itemsNative returns the ITEMS variable: per template of <arch>.templates, the
+// items of its template instances in instance and item order (an empty list
+// for templates without instances). Each item has the name of its instance,
+// its name and index in items (null for the implicit item of an instance
+// without items), the instance and item variables deep merged (without the
+// default variables of the template and the variables of global, device groups
+// and devices, which differ per device), with strings converted to an int, num
+// or bool declared by the variable schema of the template, as the template sees
+// them, and the names of the devices it renders on (the targets of the
+// instance, narrowed by the item), in model order, including devices not
+// managed in this run. Expressions in variable values (`${...}`) are not
+// evaluated.
+func (rctx *renderContext) itemsNative() map[string]any {
+	result := make(map[string]any, len(rctx.templates))
+	for name := range rctx.templates {
+		result[name] = []any{}
+	}
+	if len(rctx.instances) == 0 {
+		return result
+	}
+	// Device names in model order, without duplicates
+	var deviceNames []string
+	seen := make(map[string]bool, len(rctx.devices))
+	for _, dRaw := range rctx.devices {
+		d := getStringVal(toMapStringAny(dRaw), "name", "")
+		if d != "" && !seen[d] {
+			seen[d] = true
+			deviceNames = append(deviceNames, d)
+		}
+	}
+	for i := range rctx.instances {
+		inst := &rctx.instances[i]
+		schema := rctx.schemas[inst.template]
+		for j := range inst.items {
+			item := &inst.items[j]
+			variables := rctx.itemVariables(inst.template, schema, item.merged)
+			targets := item.targets
+			if targets == nil {
+				targets = inst.targets
+			}
+			devices := []any{}
+			for _, d := range deviceNames {
+				if targets[d] {
+					devices = append(devices, d)
+				}
+			}
+			var itemName, index any
+			if item.index >= 0 {
+				index = item.index
+				if item.name != "" {
+					itemName = item.name
+				}
+			}
+			list, _ := result[inst.template].([]any)
+			result[inst.template] = append(list, map[string]any{
+				"instance":  inst.name,
+				"name":      itemName,
+				"index":     index,
+				"variables": variables,
+				"devices":   devices,
+			})
+		}
+	}
+	return result
+}
+
+// itemVariables returns the merged instance and item variables of an item for
+// ITEMS, with strings converted to an int, num or bool declared by the
+// variable schema of its template (if it has one), as when the template is
+// rendered, and !env tags resolved if resolveVarTags is set. Problems are not
+// reported here but when the item is rendered, where the variables of global,
+// device groups and devices are known, and variables with problems are not
+// converted.
+func (rctx *renderContext) itemVariables(template string, schema *variableSchema, merged map[string]any) map[string]any {
+	vars := merged
+	if vars == nil {
+		vars = map[string]any{}
+	}
+	if schema != nil {
+		lookup := func(name string) (any, bool) {
+			v, ok := vars[name]
+			return v, ok
+		}
+		changed, _ := checkVariables(schema.declarations(template), lookup, rctx.resolveVarTags, &vsCheck{unknown: deviceModelUnknown}, "")
+		if len(changed) > 0 {
+			converted := make(map[string]any, len(vars))
+			for k, v := range vars {
+				converted[k] = v
+			}
+			for k, v := range changed {
+				converted[k] = v
+			}
+			vars = converted
+		}
+	}
+	if rctx.resolveVarTags {
+		vars = resolveYamlTagsLenient(vars).(map[string]any)
+	}
+	return vars
 }

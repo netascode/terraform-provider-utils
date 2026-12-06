@@ -29,7 +29,7 @@ import (
 
 // Variable schemas of templates (see variableSchema), as checked by the
 // renderer: a template with a `variable_schema` may only reference the
-// variables it declares (and GLOBAL, DEVICES and DEVICE), and before it is
+// variables it declares (and GLOBAL, DEVICES, DEVICE and ITEMS), and before it is
 // rendered, the variables it sees (with its default variables) are checked
 // against its schema, with strings converted to a declared int, num or bool.
 // Instance and item variables of a template instance must be declared by the

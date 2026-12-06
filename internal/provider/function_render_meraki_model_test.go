@@ -29,15 +29,15 @@ import (
 
 // --- Go unit tests for the rendering pipeline ---
 
-func mustYamlModel(t *testing.T, s string) map[string]any {
-	t.Helper()
+func mustYamlModel(tb testing.TB, s string) map[string]any {
+	tb.Helper()
 	decoded, err := yamlDecode(s)
 	if err != nil {
-		t.Fatalf("decoding YAML: %v", err)
+		tb.Fatalf("decoding YAML: %v", err)
 	}
 	m, ok := orderedMapToPlainMap(decoded).(map[string]any)
 	if !ok {
-		t.Fatalf("model is not a map")
+		tb.Fatalf("model is not a map")
 	}
 	return m
 }

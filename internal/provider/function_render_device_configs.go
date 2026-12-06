@@ -72,7 +72,7 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"- The default variables of the template (its own `variables` attribute), the `variables` of `global`, the device groups the device belongs to " +
 			"(in device group order) and the device, in increasing order of precedence. Templates of a device group additionally see that group's own `variables` " +
 			"on top of the device variables. The default variables of a template are only visible to that template, not to other templates, " +
-			"configuration values, interface group configurations, `DEVICES` or `DEVICE`.\n" +
+			"configuration values, interface group configurations, `DEVICES`, `DEVICE` or `ITEMS`.\n" +
 			"- `GLOBAL`: the whole architecture section of the merged model (e.g. `GLOBAL.devices`).\n" +
 			"- `DEVICES`: all devices of the model in model order, including devices not managed in this run, each with its `name`, " +
 			"the names of the `device_groups` it belongs to (devices listing the group and devices listed by the group, in device group order, followed by groups the device lists that are not defined), " +
@@ -83,7 +83,17 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"- `DEVICE`: the device being rendered, i.e. its element of `DEVICES` " +
 			"(e.g. `DEVICE.name`, `contains(DEVICE.device_groups, \"LEAFS\")`, `contains(DEVICE.template_instances, \"SERVICE_PROD_WEB\")`, `DEVICE.variables.leaf_id`). This allows a single template attached to a device group or `global` " +
 			"to select the entries of a shared list that apply to the device, e.g. " +
-			"`%{ for e in endpoints ~}%{ if contains(e.switches, DEVICE.name) ~}...%{ endif ~}%{ endfor ~}` in a file template.\n\n" +
+			"`%{ for e in endpoints ~}%{ if contains(e.switches, DEVICE.name) ~}...%{ endif ~}%{ endfor ~}` in a file template.\n" +
+			"- `ITEMS`: the items of the template instances by template, a map with every template of `<arch>.templates` as key and the items of its instances, " +
+			"in instance and item order, as value (an empty list for templates without instances). Each item has the name of its `instance`, its `name` and its `index` in `items` " +
+			"(names are strings, also if given as numbers; name and index are null for the single item of an instance without `items`, while `items: []` adds no item), " +
+			"its `variables` (the instance and item `variables`, deep merged as for its template, with strings converted to an `int`, `num` or `bool` declared by the " +
+			"`variable_schema` of the template, without template default variables and the variables of `global`, device groups and devices, which differ per device) " +
+			"and the names of the `devices` it renders on (the devices of the instance, narrowed by the item's `devices` and `device_groups`, in model order, including devices " +
+			"not managed in this run). Expressions in variable values (e.g. `desc: VLAN_${vlan_id}`) are not evaluated in `ITEMS`: refer to the variables they are built from " +
+			"(e.g. `n.variables.vlan_id`) instead of rendering such a value in another template, where it would be evaluated with the variables of that template. " +
+			"This allows templates to refer to the items of other template instances where they are rendered, e.g. " +
+			"`[for n in ITEMS.network : n.variables.vlan_id if n.variables.name == \"PROD_WEB\" && contains(n.devices, DEVICE.name)]`.\n\n" +
 			"Variables are deep merged across these levels: maps are merged recursively, so that e.g. a device can override " +
 			"a single key of a map variable (`syslog: {server: 10.2.0.1}`) and keep its other keys, while lists and scalar values replace the value of " +
 			"a lower level as a whole. An empty map therefore keeps all keys of the lower level, while an empty list replaces the list of the lower level. " +
@@ -91,11 +101,11 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"A variable must otherwise be the same kind of value (map, list or scalar) at every level, or an error naming the conflicting variables is returned. " +
 			"The default variables of a template are deep merged below the merged variables the template sees otherwise, so that e.g. a `null` " +
 			"replaces a default only if it is the merged value of the variable.\n\n" +
-			"A user variable named `GLOBAL`, `DEVICES` or `DEVICE` takes precedence over the built-in variable of the same name.\n\n" +
+			"A user variable named `GLOBAL`, `DEVICES`, `DEVICE` or `ITEMS` takes precedence over the built-in variable of the same name.\n\n" +
 			"## Variable Schema\n\n" +
 			"A template can declare the variables it uses in its `variable_schema` attribute, a map of one-line Yamale expressions " +
 			"(e.g. `vlan_id: int(min=1, max=4094)`) and of includes, maps referenced with `include('name')` for structured values. " +
-			"A template with a `variable_schema` may only reference the variables it declares and `GLOBAL`, `DEVICES` and `DEVICE`, " +
+			"A template with a `variable_schema` may only reference the variables it declares and `GLOBAL`, `DEVICES`, `DEVICE` and `ITEMS`, " +
 			"also within `try()` (declare optional variables with `required=False`). Wherever the template is applied, the variables it sees, " +
 			"with its default variables, are checked before it is rendered: declared variables are required unless `required=False`, " +
 			"and their values must match the expressions. The `variables` of a template instance and its items must be declared by the " +
@@ -111,15 +121,17 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"- `devices` and `device_groups` select the devices the instance applies to (at least one is required). " +
 			"Device groups include devices listing the group and devices listed by the group.\n" +
 			"- `variables` are only visible to this instance. Its template sees its default variables and the variables of `global`, the device groups and the device " +
-			"(as other templates do), then the instance `variables`, deep merged in increasing order of precedence, plus `GLOBAL`, `DEVICES` and `DEVICE`.\n" +
+			"(as other templates do), then the instance `variables`, deep merged in increasing order of precedence, plus `GLOBAL`, `DEVICES`, `DEVICE` and `ITEMS`.\n" +
 			"- `items` renders the template once per item, each with its own `variables` deep merged on top of the instance `variables`. " +
 			"An instance without `items` (or with `items` set to null) renders the template once, `items: []` not at all. " +
 			"An item's `devices` and `device_groups` narrow the devices of the instance: devices must be devices of the instance, " +
 			"device groups select the devices of the instance that are members. " +
 			"An item's optional `name` (unique within the instance, without `/`) names its CLI templates `<template>/instance/<instance>/<name>`, " +
-			"which do not change when items are added or reordered; CLI templates of items without a name are named `<template>/instance/<instance>/items[<index>]`.\n\n" +
-			"Unknown attributes, templates, devices and device groups, values of the wrong type, duplicate names " +
-			"and devices of an item outside its instance are reported as errors, all at once. " +
+			"which do not change when items are added or reordered; CLI templates of items without a name are named `<template>/instance/<instance>/items[<index>]`. " +
+			"The items of all instances, with their variables and the devices they render on, are available to templates as `ITEMS`.\n\n" +
+			"Unknown attributes, templates, devices and device groups, values of the wrong type, duplicate names, " +
+			"devices of an item outside its instance and item `variables` that are a different kind of value (map, list or scalar) than the instance `variables` of the same name " +
+			"are reported as errors, all at once, also for items not rendered on any device. " +
 			"The configurations of template instances are merged after the device group configurations and before the device templates, " +
 			"in instance and item order. Template instances (or items of one instance) setting a value in a map to different values " +
 			"on a device are reported as errors; equal values (e.g. a feature enabled by several instances) are allowed. " +
@@ -349,6 +361,12 @@ type renderContext struct {
 	devicesCtyConversions int
 	// deviceIndex maps device names to their index in DEVICES (set by devicesCtyValue)
 	deviceIndex map[string]int
+	// ITEMS as a cty value, converted at most once per render on first use (see itemsCtyValue)
+	itemsCty     cty.Value
+	itemsCtyErr  error
+	itemsCtyDone bool
+	// itemsCtyConversions counts conversions of ITEMS (for tests)
+	itemsCtyConversions int
 	// groupSetVars caches the merged global and device group variables by set
 	// of device groups (see groupSetVariables)
 	groupSetVars map[string]*cachedVariables
@@ -448,6 +466,18 @@ func (rctx *renderContext) devicesCtyValue() (cty.Value, error) {
 	return rctx.devicesCty, rctx.devicesCtyErr
 }
 
+// itemsCtyValue returns the ITEMS variable (see itemsNative) as a cty value.
+// Like GLOBAL and DEVICES, it is converted once per render, on first use, and
+// shared by all devices.
+func (rctx *renderContext) itemsCtyValue() (cty.Value, error) {
+	if !rctx.itemsCtyDone {
+		rctx.itemsCty, rctx.itemsCtyErr = nativeToCty(rctx.itemsNative())
+		rctx.itemsCtyDone = true
+		rctx.itemsCtyConversions++
+	}
+	return rctx.itemsCty, rctx.itemsCtyErr
+}
+
 // devicesToCty converts the native DEVICES variable to a cty tuple, naming the
 // device of an element that cannot be converted.
 func devicesToCty(devices []any) (cty.Value, error) {
@@ -465,9 +495,9 @@ func devicesToCty(devices []any) (cty.Value, error) {
 	return cty.TupleVal(elems), nil
 }
 
-// varsToCty converts template variables to cty values and adds GLOBAL, DEVICES
-// and DEVICE (the element of DEVICES of the named device, if device is set),
-// unless a user variable of the same name takes precedence. If resolveVarTags
+// varsToCty converts template variables to cty values and adds GLOBAL, DEVICES,
+// DEVICE (the element of DEVICES of the named device, if device is set) and
+// ITEMS, unless a user variable of the same name takes precedence. If resolveVarTags
 // is set, !env tags in all variables except GLOBAL (which is resolved once in
 // extractRenderContext) are resolved, leaving tags of unset environment
 // variables unchanged.
@@ -496,6 +526,13 @@ func (rctx *renderContext) varsToCty(vars map[string]any, device string) (map[st
 		if i, ok := rctx.deviceIndex[device]; ok && !userDevice && device != "" {
 			result["DEVICE"] = devices.Index(cty.NumberIntVal(int64(i)))
 		}
+	}
+	if _, ok := result["ITEMS"]; !ok {
+		items, err := rctx.itemsCtyValue()
+		if err != nil {
+			return nil, fmt.Errorf("key %q: %w", "ITEMS", err)
+		}
+		result["ITEMS"] = items
 	}
 	return result, nil
 }
