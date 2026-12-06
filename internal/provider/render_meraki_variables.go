@@ -217,9 +217,9 @@ func (c merakiExpressionCache) parse(src string) *merakiVariableExpression {
 		return e
 	}
 	e := &merakiVariableExpression{}
-	expr, diags := hclsyntax.ParseTemplate([]byte(src), "variable", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		e.err = fmt.Errorf("parsing template: %s", diags.Error())
+	expr, err := parseTemplate(src, "variable")
+	if err != nil {
+		e.err = err
 	} else {
 		e.expr = expr
 		seen := make(map[string]bool)

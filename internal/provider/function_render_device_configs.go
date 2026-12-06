@@ -122,6 +122,18 @@ func (r RenderDeviceConfigsFunction) Definition(_ context.Context, _ function.De
 			"on a device are reported as errors; equal values (e.g. a feature enabled by several instances) are allowed. " +
 			"List items are merged by their values, so instances adding the same list item (e.g. a VLAN ID) with different values " +
 			"result in two list items, which fails when the configuration is applied (e.g. as a duplicate key in the Terraform module).\n\n" +
+			"## Set Directive\n\n" +
+			"In addition to the `if` and `for` directives of HCL templates, model, file and CLI templates, configuration values and interface group " +
+			"configurations support the `set` directive, `%{ set name = expression }`, which binds a name to the value of an expression, " +
+			"e.g. `%{ set leafs = [for d in DEVICES : d if contains(d.device_groups, \"LEAF\")] }` at the start of a file template, " +
+			"so that the template can refer to `leafs` instead of repeating the expression. " +
+			"The name is available until the end of the enclosing `if` or `else` branch, `for` body or template, and takes precedence over " +
+			"a variable of the same name there. A later `set` directive of the same name applies to the text after it, " +
+			"and a `set` directive within a `for` directive is evaluated per iteration, e.g. `%{ for i, s in spines }%{ set port = i + 1 }...%{ endfor }`. " +
+			"Whitespace is stripped with `~` as with other directives, and `%%{` is a literal `%{`. " +
+			"A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables. " +
+			"A value consisting of a `set` directive and an interpolation is a string (e.g. `%{ set n = vlan + 1000 }${n}`), not the value of the interpolation. " +
+			"`set` directives in string templates within expressions (e.g. `${\"%{ set x = 1 }\"}`) are not supported.\n\n" +
 			"## Template Functions\n\n" +
 			"The following functions are available inside `${}` template expressions in model templates, " +
 			"file templates, and CLI templates:\n\n" +

@@ -23,7 +23,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -115,8 +114,8 @@ func templateSources(tmpl map[string]any, fileTemplates map[string]string, hasTe
 func undeclaredReferences(sources []string, declared func(string) bool) []string {
 	found := map[string]bool{}
 	for _, src := range sources {
-		expr, diags := hclsyntax.ParseTemplate([]byte(src), "template", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
+		expr, err := parseTemplate(src, "template")
+		if err != nil {
 			continue
 		}
 		for _, traversal := range hclsyntax.Variables(expr) {

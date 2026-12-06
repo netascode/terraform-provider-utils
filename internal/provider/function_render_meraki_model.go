@@ -129,6 +129,18 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"the parents' content. Declared variables are required unless `required=False`, and their values must match the expressions. " +
 			"Unresolved `!env` tags are not checked. Templates without a `variable_schema` are not checked.\n\n" +
 			"Expressions use a subset of Yamale: the validators `str`, `int`, `num`, `bool`, `null`, `enum`, `regex`, `ip`, `mac`, `semver`, `list`, `map`, `any` and `include`, with the keywords `required` and `none`, `min` and `max`, `exclude`, `equals`, `starts_with`, `ends_with`, `matches`, `ignore_case`, `multiline` and `dotall` (`str`), `name` and the flags (`regex`), `key` (`map`), `version` (`ip`) and `strict` (`include`); other keywords (e.g. `description`) are ignored. Regular expressions only need to match at the start of a value. What the renderer cannot check is skipped, as `nac validate` checks it before: the values of `day`, `timestamp` and `subset` (whether they are required is still checked), and regular expressions Go cannot compile, e.g. with lookarounds or backreferences. Includes are maps of expressions and nested maps, and are strict: keys they do not declare are errors (unless included with `strict=False`). String values are converted to a declared `int`, `num` or `bool` (e.g. the value of an `!env` tag) and rendered converted.\n\n" +
+			"## Set Directive\n\n" +
+			"In addition to the `if` and `for` directives of HCL templates, model and file templates and computed variables " +
+			"support the `set` directive, `%{ set name = expression }`, which binds a name to the value of an expression, " +
+			"e.g. `%{ set vlan_ids = [for v in vlans : v.id] }` at the start of a file template, " +
+			"so that the template can refer to `vlan_ids` instead of repeating the expression. " +
+			"The name is available until the end of the enclosing `if` or `else` branch, `for` body or template, and takes precedence over " +
+			"a variable of the same name there. A later `set` directive of the same name applies to the text after it, " +
+			"and a `set` directive within a `for` directive is evaluated per iteration, e.g. `%{ for i, s in spines }%{ set port = i + 1 }...%{ endfor }`. " +
+			"Whitespace is stripped with `~` as with other directives, and `%%{` is a literal `%{`. " +
+			"A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables. " +
+			"A value consisting of a `set` directive and an interpolation is a string (e.g. `%{ set n = vlan + 1000 }${n}`), not the value of the interpolation. " +
+			"`set` directives in string templates within expressions (e.g. `${\"%{ set x = 1 }\"}`) are not supported.\n\n" +
 			"## Template Functions\n\n" +
 			"The following functions are available inside `${}` template expressions in model and file templates:\n\n" +
 			"**Numeric:** `abs`, `ceil`, `floor`, `log`, `max`, `min`, `parseint`, `pow`, `signum`, `sum`\n\n" +

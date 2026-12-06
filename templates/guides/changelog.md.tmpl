@@ -9,6 +9,8 @@ description: |-
 
 ## Unreleased
 
+- Add the `set` directive to the templates of `render_device_configs` and `render_meraki_model`: `%{ set name = expression }` binds a name to the value of an expression until the end of the enclosing `if` or `else` branch, `for` body or template, e.g. `%{ set leafs = [for d in DEVICES : d if contains(d.device_groups, "LEAF")] }`, instead of a `for` directive over a list with a single element. A `set` directive within a `for` directive is evaluated per iteration. It is available in model, file and CLI templates, configuration values and interface group configurations, and in computed variables of `render_meraki_model`. A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables
+- Improve `render_device_configs` and `render_meraki_model` performance: templates are parsed once per provider run instead of every time they are rendered (e.g. per device and template instance item)
 - Fix `render_device_configs` not finding a file template whose `file` path differs only in form from its key in `file_templates` (e.g. `./templates/t.yaml.tftpl` and `templates/t.yaml.tftpl`), although the variable schema check found it: file templates are now looked up by cleaned paths when rendering, as in `render_meraki_model`
 - Explain in the error of `render_device_configs` for a file template that is not found that file templates must have the `.tftpl` extension to be loaded by modules such as nac-nxos, if its path lacks the extension
 
