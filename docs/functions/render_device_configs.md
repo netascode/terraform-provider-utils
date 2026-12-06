@@ -64,13 +64,17 @@ The following functions are available inside `${}` template expressions in model
 
 **String:** `chomp`, `endswith`, `format`, `formatlist`, `indent`, `join`, `lower`, `regex`, `regexall`, `regexreplace`, `replace`, `sort`, `split`, `startswith`, `strcontains`, `strlen`, `substr`, `title`, `trim`, `trimprefix`, `trimsuffix`, `trimspace`, `upper`
 
+`replace` replaces all matches of a regular expression if the search string is surrounded by slashes, e.g. `replace(name, "/^Ethernet/", "eth")`, as in Terraform and OpenTofu.
+
 **Collection:** `chunklist`, `coalesce`, `coalescelist`, `compact`, `concat`, `contains`, `distinct`, `element`, `flatten`, `index`, `keys`, `length`, `lookup`, `merge`, `one`, `range`, `reverse`, `setintersection`, `setproduct`, `setsubtract`, `setunion`, `slice`, `values`, `zipmap`
+
+`index`, `length`, `coalesce` and `lookup` work as in Terraform and OpenTofu: `index(list, value)` returns the position of a value, `length` also counts the characters of a string, `coalesce` skips empty strings and the default of `lookup` is optional.
 
 **Type Conversion:** `tobool`, `tonumber`, `tostring`
 
 **Encoding:** `base64decode`, `base64encode`, `csvdecode`, `jsondecode`, `jsonencode`
 
-**IP Network:** `cidrcontains`, `cidrhost`, `cidrnetmask`, `cidrsubnet`, `cidrsubnets` (as in Terraform, except that host and subnet numbers that do not fit the prefix are errors, IPv4-mapped IPv6 prefixes are supported by `cidrhost` and `cidrsubnets` can allocate subnets at the start of the address space; `cidrcontains` as in OpenTofu)
+**IP Network:** `cidrcontains`, `cidrhost`, `cidrnetmask`, `cidrsubnet`, `cidrsubnets` (as in Terraform, except that negative subnet numbers and prefix extensions of `cidrsubnet` are errors, IPv4-mapped IPv6 prefixes are supported by `cidrhost` and `cidrsubnets` can allocate subnets at the start of the address space; `cidrcontains` as in OpenTofu)
 
 **Date/Time:** `formatdate`, `timeadd`
 

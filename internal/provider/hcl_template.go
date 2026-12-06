@@ -216,7 +216,6 @@ func hclTemplateFunctions() map[string]function.Function {
 		"regex":        stdlib.RegexFunc,
 		"regexall":     stdlib.RegexAllFunc,
 		"regexreplace": stdlib.RegexReplaceFunc,
-		"replace":      stdlib.ReplaceFunc,
 		"sort":         stdlib.SortFunc,
 		"split":        stdlib.SplitFunc,
 		"strlen":       stdlib.StrlenFunc,
@@ -230,17 +229,13 @@ func hclTemplateFunctions() map[string]function.Function {
 
 		// go-cty stdlib: collections
 		"chunklist":  stdlib.ChunklistFunc,
-		"coalesce":   stdlib.CoalesceFunc,
 		"compact":    stdlib.CompactFunc,
 		"concat":     stdlib.ConcatFunc,
 		"contains":   stdlib.ContainsFunc,
 		"distinct":   stdlib.DistinctFunc,
 		"element":    stdlib.ElementFunc,
 		"flatten":    stdlib.FlattenFunc,
-		"index":      stdlib.IndexFunc,
 		"keys":       stdlib.KeysFunc,
-		"length":     stdlib.LengthFunc,
-		"lookup":     stdlib.LookupFunc,
 		"merge":      stdlib.MergeFunc,
 		"range":      stdlib.RangeFunc,
 		"reverse":    stdlib.ReverseListFunc,
@@ -270,6 +265,14 @@ func hclTemplateFunctions() map[string]function.Function {
 		"cidrnetmask":  cidrNetmaskFunc,
 		"cidrsubnet":   cidrSubnetFunc,
 		"cidrsubnets":  cidrSubnetsFunc,
+
+		// As in Terraform and OpenTofu, where the go-cty stdlib functions of
+		// the same name differ (hcl_template_terraform.go)
+		"coalesce": coalesceFunc,
+		"index":    indexFunc,
+		"length":   lengthFunc,
+		"lookup":   lookupFunc,
+		"replace":  replaceFunc,
 
 		// HCL ext: try/can
 		"try": tryfunc.TryFunc,

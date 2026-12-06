@@ -149,13 +149,16 @@ func (r RenderMerakiModelFunction) Definition(_ context.Context, _ function.Defi
 			"**String:** `chomp`, `endswith`, `format`, `formatlist`, `indent`, `join`, `lower`, `regex`, " +
 			"`regexall`, `regexreplace`, `replace`, `sort`, `split`, `startswith`, `strcontains`, `strlen`, " +
 			"`substr`, `title`, `trim`, `trimprefix`, `trimsuffix`, `trimspace`, `upper`\n\n" +
+			"`replace` replaces all matches of a regular expression if the search string is surrounded by slashes, e.g. `replace(name, \"/^Ethernet/\", \"eth\")`, as in Terraform and OpenTofu.\n\n" +
 			"**Collection:** `chunklist`, `coalesce`, `coalescelist`, `compact`, `concat`, `contains`, " +
 			"`distinct`, `element`, `flatten`, `index`, `keys`, `length`, `lookup`, `merge`, `one`, " +
 			"`range`, `reverse`, `setintersection`, `setproduct`, `setsubtract`, `setunion`, `slice`, " +
 			"`values`, `zipmap`\n\n" +
+			"`index`, `length`, `coalesce` and `lookup` work as in Terraform and OpenTofu: `index(list, value)` returns the position of a value, " +
+			"`length` also counts the characters of a string, `coalesce` skips empty strings and the default of `lookup` is optional.\n\n" +
 			"**Type Conversion:** `tobool`, `tonumber`, `tostring`\n\n" +
 			"**Encoding:** `base64decode`, `base64encode`, `csvdecode`, `jsondecode`, `jsonencode`\n\n" +
-			"**IP Network:** `cidrcontains`, `cidrhost`, `cidrnetmask`, `cidrsubnet`, `cidrsubnets` (as in Terraform, except that host and subnet numbers that do not fit the prefix are errors, IPv4-mapped IPv6 prefixes are supported by `cidrhost` and `cidrsubnets` can allocate subnets at the start of the address space; `cidrcontains` as in OpenTofu)\n\n" +
+			"**IP Network:** `cidrcontains`, `cidrhost`, `cidrnetmask`, `cidrsubnet`, `cidrsubnets` (as in Terraform, except that negative subnet numbers and prefix extensions of `cidrsubnet` are errors, IPv4-mapped IPv6 prefixes are supported by `cidrhost` and `cidrsubnets` can allocate subnets at the start of the address space; `cidrcontains` as in OpenTofu)\n\n" +
 			"**Date/Time:** `formatdate`, `timeadd`\n\n" +
 			"**Boolean:** `alltrue`, `anytrue`\n\n" +
 			"**Error Handling:** `try`, `can`, `fail`\n\n" +
