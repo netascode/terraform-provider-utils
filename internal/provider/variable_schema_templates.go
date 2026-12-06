@@ -23,7 +23,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -115,11 +114,11 @@ func templateSources(tmpl map[string]any, fileTemplates map[string]string, hasTe
 func undeclaredReferences(sources []string, declared func(string) bool) []string {
 	found := map[string]bool{}
 	for _, src := range sources {
-		expr, diags := hclsyntax.ParseTemplate([]byte(src), "template", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
+		parsed, err := parseTemplate(src, "template")
+		if err != nil {
 			continue
 		}
-		for _, traversal := range hclsyntax.Variables(expr) {
+		for _, traversal := range hclsyntax.Variables(parsed.expr) {
 			name := traversal.RootName()
 			if !builtinVariables[name] && !declared(name) {
 				found[name] = true
@@ -148,7 +147,7 @@ func undeclaredReferenceErrors(template string, names []string) []error {
 // deviceModelTemplate reports the strings of a model template that are
 // rendered (see renderTemplateValues).
 func deviceModelTemplate(s string) bool {
-	return strings.Contains(s, "${")
+	return strings.Contains(s, "${") || strings.Contains(s, "%{")
 }
 
 // deviceModelUnknown reports values only known later: unresolved !env tags,

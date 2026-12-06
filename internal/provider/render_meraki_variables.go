@@ -26,7 +26,6 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -198,7 +197,7 @@ func resolveMerakiVariableTags(v any) any {
 
 // merakiVariableExpression is a parsed variable expression.
 type merakiVariableExpression struct {
-	expr hclsyntax.Expression
+	tmpl *hclTemplate
 	// refs are the static prefixes of the variable traversals of the
 	// expression (e.g. ["wireless", "guest"] for `wireless.guest.ssid` and
 	// ["aps"] for `aps[i].name`); for-expression symbols are not included
@@ -217,13 +216,13 @@ func (c merakiExpressionCache) parse(src string) *merakiVariableExpression {
 		return e
 	}
 	e := &merakiVariableExpression{}
-	expr, diags := hclsyntax.ParseTemplate([]byte(src), "variable", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		e.err = fmt.Errorf("parsing template: %s", diags.Error())
+	tmpl, err := parseTemplate(src, "variable")
+	if err != nil {
+		e.err = err
 	} else {
-		e.expr = expr
+		e.tmpl = tmpl
 		seen := make(map[string]bool)
-		for _, traversal := range expr.Variables() {
+		for _, traversal := range tmpl.expr.Variables() {
 			ref := staticTraversalPath(traversal)
 			e.refs = append(e.refs, ref)
 			e.roots = appendUniqueStrings(e.roots, seen, ref[0].(string))
@@ -609,7 +608,7 @@ func (e *merakiEvaluator) evaluateExpression(x *merakiExpr, path []any) (any, er
 		}
 		ctxVars[root] = ctyValue
 	}
-	value, diags := parsed.expr.Value(&hcl.EvalContext{Variables: ctxVars, Functions: templateFunctions})
+	value, diags := parsed.tmpl.value(&hcl.EvalContext{Variables: ctxVars, Functions: templateFunctions})
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("variable %q: evaluating template: %s", name, diags.Error())
 	}

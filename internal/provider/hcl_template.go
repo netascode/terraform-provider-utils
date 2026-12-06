@@ -27,7 +27,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/tryfunc"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/function/stdlib"
@@ -42,9 +41,9 @@ func renderHCLTemplate(tmpl string, vars map[string]cty.Value) (string, error) {
 // renderHCLTemplateWithFunctions is renderHCLTemplate with a different set of
 // functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (string, error) {
-	expr, diags := hclsyntax.ParseTemplate([]byte(tmpl), "template", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return "", fmt.Errorf("parsing template: %s", diags.Error())
+	parsed, err := parseTemplate(tmpl, "template")
+	if err != nil {
+		return "", err
 	}
 
 	ctx := &hcl.EvalContext{
@@ -52,7 +51,7 @@ func renderHCLTemplateWithFunctions(tmpl string, vars map[string]cty.Value, func
 		Functions: funcs,
 	}
 
-	val, diags := expr.Value(ctx)
+	val, diags := parsed.value(ctx)
 	if diags.HasErrors() {
 		return "", fmt.Errorf("evaluating template: %s", diags.Error())
 	}
@@ -75,9 +74,9 @@ func renderHCLTemplateValue(tmpl string, vars map[string]cty.Value) (any, error)
 // renderHCLTemplateValueWithFunctions is renderHCLTemplateValue with a
 // different set of functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (any, error) {
-	expr, diags := hclsyntax.ParseTemplate([]byte(tmpl), "template", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("parsing template: %s", diags.Error())
+	parsed, err := parseTemplate(tmpl, "template")
+	if err != nil {
+		return nil, err
 	}
 
 	ctx := &hcl.EvalContext{
@@ -85,7 +84,7 @@ func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value,
 		Functions: funcs,
 	}
 
-	val, diags := expr.Value(ctx)
+	val, diags := parsed.value(ctx)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("evaluating template: %s", diags.Error())
 	}

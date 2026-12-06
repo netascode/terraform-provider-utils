@@ -18,6 +18,8 @@ CLI templates are named after their template: `<template>` for templates of `glo
 
 ~> This function is intended for use within the [Network as Code](https://netascode.cisco.com/) Terraform modules and is not intended for standalone use.
 
+String values of model templates, configuration values and interface group configurations are rendered as templates if they contain a template interpolation (`${...}`) or directive (`%{...}`), e.g. `%{ if enabled }on%{ else }off%{ endif }`; `$${` and `%%{` are a literal `${` and `%{`.
+
 ## Template Variables
 
 The following variables are available inside `${}` template expressions in model templates, file templates, CLI templates, configuration values and interface group configurations:
@@ -48,6 +50,10 @@ A template instance (`<arch>.template_instances`) applies a template to a set of
 - `items` renders the template once per item, each with its own `variables` deep merged on top of the instance `variables`. An instance without `items` (or with `items` set to null) renders the template once, `items: []` not at all. An item's `devices` and `device_groups` narrow the devices of the instance: devices must be devices of the instance, device groups select the devices of the instance that are members. An item's optional `name` (unique within the instance, without `/`) names its CLI templates `<template>/instance/<instance>/<name>`, which do not change when items are added or reordered; CLI templates of items without a name are named `<template>/instance/<instance>/items[<index>]`.
 
 Unknown attributes, templates, devices and device groups, values of the wrong type, duplicate names and devices of an item outside its instance are reported as errors, all at once. The configurations of template instances are merged after the device group configurations and before the device templates, in instance and item order. Template instances (or items of one instance) setting a value in a map to different values on a device are reported as errors; equal values (e.g. a feature enabled by several instances) are allowed. List items are merged by their values, so instances adding the same list item (e.g. a VLAN ID) with different values result in two list items, which fails when the configuration is applied (e.g. as a duplicate key in the Terraform module).
+
+## Set Directive
+
+In addition to the `if` and `for` directives of HCL templates, model, file and CLI templates, configuration values and interface group configurations support the `set` directive, `%{ set name = expression }`, which binds a name to the value of an expression, e.g. `%{ set leafs = [for d in DEVICES : d if contains(d.device_groups, "LEAF")] }` at the start of a file template, so that the template can refer to `leafs` instead of repeating the expression. The name is available until the end of the enclosing `if` or `else` branch, `for` body or template, and takes precedence over a variable of the same name there. A later `set` directive of the same name applies to the text after it, and a `set` directive within a `for` directive is evaluated per iteration, e.g. `%{ for i, s in spines }%{ set port = i + 1 }...%{ endfor }`. Whitespace is stripped with `~` as with other directives, and `%%{` is a literal `%{`. A template with a `variable_schema` may use the names of its `set` directives, while their expressions may only reference declared variables. The keywords `if`, `else`, `endif`, `for`, `endfor` and `in` and the literals `null`, `true` and `false` cannot be set. A value consisting of a `set` directive and an interpolation is a string template: the interpolation must be a string, number or bool (e.g. `%{ set n = vlan + 1000 }${n}` is the string `1010`), lists and objects are an error. `set` directives in string templates within expressions (e.g. `${"%{ set x = 1 }"}`) are not supported.
 
 ## Template Functions
 
