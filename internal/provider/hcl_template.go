@@ -218,7 +218,6 @@ func hclTemplateFunctions() map[string]function.Function {
 		"regexreplace": stdlib.RegexReplaceFunc,
 		"sort":         stdlib.SortFunc,
 		"split":        stdlib.SplitFunc,
-		"strlen":       stdlib.StrlenFunc,
 		"substr":       stdlib.SubstrFunc,
 		"title":        stdlib.TitleFunc,
 		"trim":         stdlib.TrimFunc,
