@@ -140,7 +140,8 @@ func TestVariableSchema_UnknownValues(t *testing.T) {
 }
 
 // What the renderer cannot check is skipped, as nac validate checks it: the
-// values of day, timestamp and subset (but not whether they are required), and
+// values of day, timestamp and subset (but not whether they are required or
+// null), and
 // regular expressions Go cannot compile (but not the other constraints).
 func TestVariableSchema_Skipped(t *testing.T) {
 	schema := mustYamlValue(t, `
@@ -175,6 +176,47 @@ lookbehind: regex('(?<=a)b')
 	}, nil)
 	if want := []string{`variable "name": Length of ab is less than 3`}; !reflect.DeepEqual(problems, want) {
 		t.Errorf("problems %v, want %v", problems, want)
+	}
+}
+
+// Missing and null values of the validators whose values are not checked give
+// the results of Yamale 6.1 (checked against nac-validate): a subset is
+// optional and nullable only with allow_empty, whatever its required and none
+// keywords say, and null is not a day, timestamp or subset otherwise.
+func TestVariableSchema_UncheckedRequiredAndNull(t *testing.T) {
+	tests := []struct {
+		schema        string
+		missing, null string // the problem, or "" if none
+	}{
+		{"subset(int())", `variable "a" is required`, `variable "a": 'subset' may not be an empty set.`},
+		{"Subset(int())", `variable "a" is required`, `variable "a": 'subset' may not be an empty set.`},
+		{"subset(int(), required=False)", `variable "a" is required`, `variable "a": 'subset' may not be an empty set.`},
+		{"subset(int(), required=False, none=False)", `variable "a" is required`, `variable "a": 'subset' may not be an empty set.`},
+		{"subset(int(), allow_empty=True)", "", ""},
+		{"subset(int(), allow_empty=True, required=True)", "", ""},
+		{"subset(int(), allow_empty=True, none=False)", "", ""},
+		{"day()", `variable "a" is required`, `variable "a": 'None' is not a day.`},
+		{"Day()", `variable "a" is required`, `variable "a": 'None' is not a day.`},
+		{"timestamp()", `variable "a" is required`, `variable "a": 'None' is not a timestamp.`},
+		{"day(required=False)", "", ""},
+		{"day(required=False, none=False)", "", `variable "a": 'None' is not a day.`},
+		{"any(day(), null())", `variable "a" is required`, ""},
+	}
+	for _, tt := range tests {
+		schema := map[string]any{"a": tt.schema}
+		for _, c := range []struct {
+			values map[string]any
+			want   string
+		}{{map[string]any{}, tt.missing}, {map[string]any{"a": nil}, tt.null}} {
+			_, problems := checkSchema(t, schema, c.values, nil)
+			var want []string
+			if c.want != "" {
+				want = []string{c.want}
+			}
+			if !reflect.DeepEqual(problems, want) {
+				t.Errorf("%s with %v: problems %v, want %v", tt.schema, c.values, problems, want)
+			}
+		}
 	}
 }
 

@@ -51,7 +51,9 @@ import (
 //
 // What the renderer cannot check is skipped, as nac validate (Yamale) checks it
 // before rendering: the values of the day, timestamp and subset validators
-// (whose required and none keywords still apply), and regular expressions Go
+// (whether they are required or null is still checked, a subset being
+// optional and nullable only with allow_empty, as in Yamale, whatever its
+// required and none keywords say), and regular expressions Go
 // cannot compile. A regex() whose compiled patterns do not match a value
 // accepts it if one of its patterns was skipped.
 //
@@ -112,6 +114,7 @@ type vsValidator struct {
 	include          *vsMapNode // the resolved include
 	includeName      string
 	conversionTarget string // int, num or bool: strings are converted to it
+	unchecked        string // day, timestamp or subset, whose values are not checked
 }
 
 func (*vsValidator) isVSNode() {}
@@ -618,13 +621,14 @@ func newVSValidator(call *vsCall) (*vsValidator, error) {
 	if alias, ok := vsAliases[tag]; ok {
 		tag = alias
 	}
+	unchecked := ""
 	if vsUnchecked[call.name] {
-		// Accepts any value; nac validate checks it
-		tag = "unchecked"
+		// Accepts any value but null; nac validate checks it
+		tag, unchecked = "unchecked", strings.ToLower(call.name)
 	} else if !vsTags[tag] {
 		return nil, fmt.Errorf("not a registered validator: %q", call.name)
 	}
-	v := &vsValidator{tag: tag, required: true, none: true}
+	v := &vsValidator{tag: tag, required: true, none: true, unchecked: unchecked}
 	for _, a := range call.args {
 		switch arg := a.(type) {
 		case *vsCall:
@@ -645,6 +649,15 @@ func newVSValidator(call *vsCall) (*vsValidator, error) {
 	}
 	if n, ok := kw["none"]; ok {
 		v.none = pyTruthy(n)
+	}
+	if unchecked == "subset" {
+		// As in Yamale, a subset is optional and may be null only with
+		// allow_empty, whatever required and none say
+		allowEmpty := false
+		if a, ok := kw["allow_empty"]; ok {
+			allowEmpty = pyTruthy(a)
+		}
+		v.required, v.none = !allowEmpty, allowEmpty
 	}
 	used := map[string]bool{}
 	for _, k := range vsKeywords[tag] {
@@ -1078,6 +1091,14 @@ func (v *vsValidator) validatePrimitive(data any) []string {
 		}
 	}
 	switch v.tag {
+	case "unchecked":
+		// Only null is rejected, with Yamale's messages
+		if data == nil {
+			if v.unchecked == "subset" {
+				return []string{"'subset' may not be an empty set."}
+			}
+			return fail()
+		}
 	case "str":
 		s, ok := data.(string)
 		if !ok {
@@ -1186,6 +1207,8 @@ func (v *vsValidator) validatePrimitive(data any) []string {
 
 func (v *vsValidator) name() string {
 	switch v.tag {
+	case "unchecked":
+		return v.unchecked
 	case "regex":
 		if v.regexName != "" {
 			return v.regexName
