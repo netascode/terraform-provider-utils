@@ -1106,7 +1106,7 @@ var plainDeviceKeys = map[string]bool{
 }
 
 // plainModel reports whether the model holds nothing but fully rendered
-// devices, e.g. rendered by another module (render_model): devices with their
+// devices, e.g. rendered by another module: devices with their
 // name, url, host, protocol, managed, configuration and cli_templates only, no
 // template expressions in their configurations, and no global, variables,
 // device groups, interface groups, templates or template instances. Keys
@@ -1137,8 +1137,9 @@ func (rctx *renderContext) plainModel() bool {
 // renderPlainDevice renders a device of a plain model (see plainModel), with
 // the same output as the full pipeline: its configuration with the defaults
 // applied, and its cli_templates. Without defaults, the configuration is
-// handed on as it is, without copying it: the raw and resolved outputs copy
-// it when removing null values.
+// handed on as it is, without copying it: the raw output copies it when
+// removing null values, and the resolved output is either that copy or one
+// made when resolving !env tags.
 func (rctx *renderContext) renderPlainDevice(device map[string]any) (map[string]any, error) {
 	config := getMapVal(device, "configuration")
 	if len(rctx.defaultConfig) > 0 {

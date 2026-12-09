@@ -261,3 +261,42 @@ nxos:
 		t.Errorf("resolved: got %v, want the value of the variable", got)
 	}
 }
+
+// A plain model with an !env tag in a configuration keeps the tag in the raw
+// output and resolves it in the resolved output, as the full path does.
+func TestRenderDeviceConfigsFunction_PlainModelWithTags(t *testing.T) {
+	t.Setenv("TF_ACC_RDC_PLAIN_COMMUNITY", "secret")
+	model := `
+nxos:
+  devices:
+    - name: LEAF1
+      configuration:
+        snmp: {community: !env TF_ACC_RDC_PLAIN_COMMUNITY}
+`
+	for name, yamlStrings := range map[string][]string{
+		"plain path": {model},
+		"full path":  {model, unusedInterfaceGroup},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := runRenderDeviceConfigs(t, yamlStrings, "defaults: {}\n")
+			result, ok := resp.Result.Value().(types.Object)
+			if !ok {
+				t.Fatalf("result: got %T, want an object", resp.Result.Value())
+			}
+			community := func(output string) any {
+				native, err := convertDynamicToNative(result.Attributes()[output].(types.Dynamic))
+				if err != nil {
+					t.Fatal(err)
+				}
+				device := getSliceVal(getMapVal(native.(map[string]any), "nxos"), "devices")[0].(map[string]any)
+				return getMapVal(getMapVal(device, "configuration"), "snmp")["community"]
+			}
+			if got := community("raw"); got != "!env TF_ACC_RDC_PLAIN_COMMUNITY" {
+				t.Errorf("raw: got %v, want the tag", got)
+			}
+			if got := community("resolved"); got != "secret" {
+				t.Errorf("resolved: got %v, want the value of the variable", got)
+			}
+		})
+	}
+}
