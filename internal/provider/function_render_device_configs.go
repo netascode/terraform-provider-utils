@@ -279,26 +279,31 @@ func (r RenderDeviceConfigsFunction) Run(ctx context.Context, req function.RunRe
 
 	// 9. Produce resolved output: run the render pipeline again with !env tags
 	// resolved in variables, so that they can be used within strings
-	// (e.g. "Bearer ${token}"), then resolve remaining !env tags, strip nulls
-	// (skipped if the model contains no tags, as the result would be identical)
-	resolvedRender := result
-	if containsYamlTags(model) {
-		resolvedRender, err = renderDeviceConfigs(model, fileTemplates, managedDevicesTF, managedGroupsTF, defaults, true)
+	// (e.g. "Bearer ${token}"), then resolve remaining !env tags, strip nulls.
+	// The second render is skipped if the model contains no tags, as the result
+	// would be identical. Without tags in the model and the result (file
+	// templates may add them), the resolved output is the raw output, which is
+	// reused.
+	modelTags := containsYamlTags(model)
+	resolvedDynamic := rawDynamic
+	if modelTags || (len(fileTemplates) > 0 && containsYamlTags(result)) {
+		resolvedRender := result
+		if modelTags {
+			resolvedRender, err = renderDeviceConfigs(model, fileTemplates, managedDevicesTF, managedGroupsTF, defaults, true)
+			if err != nil {
+				resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+funcErrorText(resolvedRenderError(err, model))))
+				return
+			}
+		}
+		resolvedNative, err := resolveYamlTags(resolvedRender)
 		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering device configs: "+funcErrorText(resolvedRenderError(err, model))))
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
 			return
 		}
-	}
-	resolvedNative, err := resolveYamlTags(resolvedRender)
-	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
-		return
-	}
-	resolvedResult := stripNulls(resolvedNative)
-	resolvedDynamic, err := convertNativeToDynamic(ctx, resolvedResult)
-	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
-		return
+		if resolvedDynamic, err = convertNativeToDynamic(ctx, stripNulls(resolvedNative)); err != nil {
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
+			return
+		}
 	}
 
 	// 10. Produce provider_devices output
@@ -642,7 +647,21 @@ func renderDeviceConfigs(model map[string]any, fileTemplates map[string]string, 
 	// 3. Filter managed devices
 	managed := filterManagedDevices(rctx, managedDevices, managedGroups)
 
-	// 4. Process each device. With variable schemas, the variables of every
+	// 4. A plain model (see plainModel) skips the render pipeline
+	if rctx.plainModel() {
+		renderedDevices := make([]any, 0, len(managed))
+		for _, deviceRaw := range managed {
+			device := deviceRaw.(map[string]any)
+			rendered, err := rctx.renderPlainDevice(device)
+			if err != nil {
+				return nil, fmt.Errorf("device %v: %w", getStringVal(device, "name", ""), err)
+			}
+			renderedDevices = append(renderedDevices, rendered)
+		}
+		return map[string]any{arch: map[string]any{"devices": renderedDevices}}, nil
+	}
+
+	// 5. Process each device. With variable schemas, the variables of every
 	// device are prepared and checked first, so that schema errors are
 	// reported before templates fail on the same variables.
 	var prepared []*preparedDevice
@@ -685,7 +704,7 @@ func renderDeviceConfigs(model map[string]any, fileTemplates map[string]string, 
 		renderedDevices = append(renderedDevices, rendered)
 	}
 
-	// 5. Return result
+	// 6. Return result
 	return map[string]any{
 		arch: map[string]any{
 			"devices": renderedDevices,
@@ -1060,10 +1079,15 @@ func (p *preparedDevice) render() (map[string]any, error) {
 	}
 
 	// 4h. Assemble output
+	return deviceOutput(rctx, device, merged, cliTemplates), nil
+}
+
+// deviceOutput assembles a rendered device.
+func deviceOutput(rctx *renderContext, device, configuration map[string]any, cliTemplates []any) map[string]any {
 	output := map[string]any{
-		"name":          deviceName,
+		"name":          getStringVal(device, "name", ""),
 		"managed":       getBoolVal(device, "managed", rctx.defaultManaged),
-		"configuration": merged,
+		"configuration": configuration,
 		"cli_templates": cliTemplates,
 	}
 	// Copy optional metadata fields (omit if not present)
@@ -1072,8 +1096,104 @@ func (p *preparedDevice) render() (map[string]any, error) {
 			output[field] = v
 		}
 	}
+	return output
+}
 
-	return output, nil
+// plainDeviceKeys are the keys a device of a plain model may have.
+var plainDeviceKeys = map[string]bool{
+	"name": true, "url": true, "host": true, "protocol": true,
+	"managed": true, "configuration": true, "cli_templates": true,
+}
+
+// plainModel reports whether the model holds nothing but fully rendered
+// devices, e.g. rendered by another module (render_model): devices with their
+// name, url, host, protocol, managed, configuration and cli_templates only, no
+// template expressions in their configurations, and no global, variables,
+// device groups, interface groups, templates or template instances. Keys
+// without a value, e.g. an empty global, count as absent.
+func (rctx *renderContext) plainModel() bool {
+	for k, v := range rctx.archConfig {
+		if k != "devices" && !emptyValue(v) {
+			return false
+		}
+	}
+	for _, d := range rctx.devices {
+		device, ok := d.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, v := range device {
+			if !plainDeviceKeys[k] && !emptyValue(v) {
+				return false
+			}
+		}
+		if containsTemplate(device["configuration"]) {
+			return false
+		}
+	}
+	return true
+}
+
+// renderPlainDevice renders a device of a plain model (see plainModel), with
+// the same output as the full pipeline: its configuration with the defaults
+// applied, and its cli_templates. Without defaults, the configuration is
+// handed on as it is, without copying it: the raw and resolved outputs copy
+// it when removing null values.
+func (rctx *renderContext) renderPlainDevice(device map[string]any) (map[string]any, error) {
+	config := getMapVal(device, "configuration")
+	if len(rctx.defaultConfig) > 0 {
+		// A copy, merged like the device configuration level of the full
+		// pipeline (which leaves out null values), with the defaults applied
+		merged := make(map[string]any, len(config))
+		for k, v := range config {
+			if v != nil {
+				merged[k] = deepCopy(v)
+			}
+		}
+		applyDefaults(merged, rctx.defaultConfig)
+		config = merged
+	}
+	// Only the device's own cli_templates: a plain model has no templates
+	cliTemplates, err := collectCliTemplates(rctx, device, nil, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("cli templates: %w", err)
+	}
+	return deviceOutput(rctx, device, config, cliTemplates), nil
+}
+
+// containsTemplate reports whether a string in the value tree contains a
+// template expression, which the final template pass renders.
+func containsTemplate(v any) bool {
+	switch val := v.(type) {
+	case string:
+		return deviceModelTemplate(val)
+	case map[string]any:
+		for _, item := range val {
+			if containsTemplate(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range val {
+			if containsTemplate(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// emptyValue reports whether v is null, an empty map or an empty list.
+func emptyValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(val) == 0
+	case []any:
+		return len(val) == 0
+	}
+	return false
 }
 
 func processFileTemplates(rctx *renderContext, templateNames []string, source varSource) ([]map[string]any, error) {
