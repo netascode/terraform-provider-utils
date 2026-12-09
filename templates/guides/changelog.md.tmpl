@@ -7,6 +7,10 @@ description: |-
 
 # Changelog
 
+## Unreleased
+
+- Improve `render_device_configs` performance for fully rendered models: devices with only their configuration (no templates, variables, device groups or global) skip the render pipeline, and the `resolved` output reuses the `raw` output when there are no `!env` tags
+
 ## 2.8.0
 
 - Make the template functions `index`, `length`, `replace`, `coalesce` and `lookup` of `render_device_configs` and `render_meraki_model` work as in Terraform and OpenTofu, instead of as the go-cty stdlib functions of the same name: `index(list, value)` returns the position of the first element equal to the value (it returned the element at a position before, like `list[position]`, which remains available as an index expression), `length` also accepts strings (counting characters) and objects, `replace` replaces all matches of a regular expression if the search string is surrounded by slashes (e.g. `replace(name, "/^Ethernet([0-9])/", "eth$1")`), `coalesce` skips empty strings (e.g. `coalesce("", "b")` returns `b`, it returned `""` before) and the default of `lookup` is optional, a missing key without a default being an error. Templates using `index` with a position, `replace` with a literal search string surrounded by slashes or `coalesce` relying on empty strings need to be updated
