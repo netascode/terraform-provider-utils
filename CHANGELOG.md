@@ -2,6 +2,8 @@
 
 - Improve `render_device_configs` performance for fully rendered models: devices with only their configuration (no templates, variables, device groups or global) skip the render pipeline, and the `resolved` output reuses the `raw` output when there are no `!env` tags
 - Improve `render_device_configs` performance: `set` directives whose expression only uses `GLOBAL`, `DEVICES`, `DEVICE`, `ITEMS` and other such `set` directives are evaluated once per device instead of once per template, template instance item, CLI template and template value
+- Improve `render_meraki_model` performance: the `resolved` output reuses the `raw` output when there are no `!env` tags in the model and in the rendered result
+- Improve `yaml_merge`, `utils_yaml_merge`, `render_device_configs`, `render_meraki_model` and `render_model` performance: the YAML strings are decoded in parallel, `render_device_configs` renders its devices, `render_meraki_model` its networks and `render_model` its targets and target locals in parallel, on all CPUs; `render_device_configs`, `render_meraki_model`, `merge`, `yaml_decode` and `resolve_yaml_tags` convert large lists in their result (e.g. devices or networks) to Terraform values in parallel
 - Add experimental `render_model` function (not covered by semantic versioning), which renders an abstract data model (e.g. a fabric) into lower-level models, one per target (e.g. an `nxos` device or a Meraki network), driven by a render spec in HCL with helper functions, targets, locals and templates
 
 ## 2.8.0

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -358,13 +359,13 @@ type renderContext struct {
 	// GLOBAL as a cty value, converted at most once per render on first use (see globalCtyValue)
 	globalCty     cty.Value
 	globalCtyErr  error
-	globalCtyDone bool
+	globalCtyOnce sync.Once
 	// globalCtyConversions counts conversions of GLOBAL (for tests)
 	globalCtyConversions int
 	// DEVICES as a cty value, converted at most once per render on first use (see devicesCtyValue)
 	devicesCty     cty.Value
 	devicesCtyErr  error
-	devicesCtyDone bool
+	devicesCtyOnce sync.Once
 	// devicesCtyConversions counts conversions of DEVICES (for tests)
 	devicesCtyConversions int
 	// deviceIndex maps device names to their index in DEVICES (set by devicesCtyValue)
@@ -372,9 +373,12 @@ type renderContext struct {
 	// ITEMS as a cty value, converted at most once per render on first use (see itemsCtyValue)
 	itemsCty     cty.Value
 	itemsCtyErr  error
-	itemsCtyDone bool
+	itemsCtyOnce sync.Once
 	// itemsCtyConversions counts conversions of ITEMS (for tests)
 	itemsCtyConversions int
+	// varsMu guards groupSetVars and deviceVars, as devices are rendered
+	// concurrently (see renderDevicesParallel)
+	varsMu sync.Mutex
 	// groupSetVars caches the merged global and device group variables by set
 	// of device groups (see groupSetVariables)
 	groupSetVars map[string]*cachedVariables
@@ -382,35 +386,18 @@ type renderContext struct {
 	deviceVars map[uintptr]*cachedDevice
 	// noMemo turns off the per-device memo of set directives (for tests)
 	noMemo bool
-	// memos holds the memo of set directives of the devices being rendered,
-	// by device name (see device_memo.go and preparedDevice.render)
-	memos map[string]*deviceMemo
-}
-
-// memoFor returns the memo of set directives of the named device, creating it
-// on first use.
-func (rctx *renderContext) memoFor(device string) *deviceMemo {
-	if memo, ok := rctx.memos[device]; ok {
-		return memo
-	}
-	if rctx.memos == nil {
-		rctx.memos = make(map[string]*deviceMemo)
-	}
-	memo := newDeviceMemo()
-	rctx.memos[device] = memo
-	return memo
 }
 
 // globalCtyValue returns the GLOBAL variable (the whole architecture config) as
 // a cty value. It is converted once per render, on first use, and shared by all
 // devices and device groups: cty values are immutable, and converting the whole
-// model per device made rendering time grow with devices × model size.
+// model per device made rendering time grow with devices × model size. Devices
+// rendered concurrently wait for the conversion of the first one.
 func (rctx *renderContext) globalCtyValue() (cty.Value, error) {
-	if !rctx.globalCtyDone {
+	rctx.globalCtyOnce.Do(func() {
 		rctx.globalCty, rctx.globalCtyErr = nativeToCty(rctx.globalVar)
-		rctx.globalCtyDone = true
 		rctx.globalCtyConversions++
-	}
+	})
 	return rctx.globalCty, rctx.globalCtyErr
 }
 
@@ -481,15 +468,14 @@ func (rctx *renderContext) devicesNative() ([]any, error) {
 // DEVICE variable of each device is its element of DEVICES. A conversion error
 // names the device whose entry could not be converted.
 func (rctx *renderContext) devicesCtyValue() (cty.Value, error) {
-	if !rctx.devicesCtyDone {
+	rctx.devicesCtyOnce.Do(func() {
 		devices, err := rctx.devicesNative()
 		if err == nil {
 			rctx.devicesCty, err = devicesToCty(devices)
 		}
 		rctx.devicesCtyErr = err
-		rctx.devicesCtyDone = true
 		rctx.devicesCtyConversions++
-	}
+	})
 	return rctx.devicesCty, rctx.devicesCtyErr
 }
 
@@ -497,11 +483,10 @@ func (rctx *renderContext) devicesCtyValue() (cty.Value, error) {
 // Like GLOBAL and DEVICES, it is converted once per render, on first use, and
 // shared by all devices.
 func (rctx *renderContext) itemsCtyValue() (cty.Value, error) {
-	if !rctx.itemsCtyDone {
+	rctx.itemsCtyOnce.Do(func() {
 		rctx.itemsCty, rctx.itemsCtyErr = nativeToCty(rctx.itemsNative())
-		rctx.itemsCtyDone = true
 		rctx.itemsCtyConversions++
-	}
+	})
 	return rctx.itemsCty, rctx.itemsCtyErr
 }
 
@@ -623,6 +608,9 @@ type templateVars struct {
 	// shadowsBuiltin is set if a user variable replaces a built-in variable
 	// (GLOBAL, DEVICES, DEVICE or ITEMS), known once the values are converted
 	shadowsBuiltin bool
+	// deviceMemo is the memo of set directives of the device, kept by the
+	// variables of the device (those without base), created on first use
+	deviceMemo *deviceMemo
 }
 
 func newTemplateVars(rctx *renderContext, label string, native map[string]any, device string) *templateVars {
@@ -654,12 +642,21 @@ func (v *templateVars) get() (map[string]cty.Value, error) {
 // memo returns the memo of set directives of the device, or nil if the
 // variables have no device or a user variable replaces a built-in variable,
 // as the memo assumes the built-in variables of the device. It must be called
-// after get.
+// after get. The memo is shared by all variables derived from the variables
+// of the device (see prepareDevice), and only kept while they are: a device
+// is rendered by one goroutine, so it needs no lock.
 func (v *templateVars) memo() *deviceMemo {
 	if v.device == "" || v.shadowsBuiltin || v.rctx.noMemo {
 		return nil
 	}
-	return v.rctx.memoFor(v.device)
+	root := v
+	for root.base != nil {
+		root = root.base
+	}
+	if root.deviceMemo == nil {
+		root.deviceMemo = newDeviceMemo()
+	}
+	return root.deviceMemo
 }
 
 // renderDeviceTemplate renders a template (file or CLI template) of a device
@@ -727,16 +724,37 @@ func renderDeviceConfigsMemo(model map[string]any, fileTemplates map[string]stri
 	// 3. Filter managed devices
 	managed := filterManagedDevices(rctx, managedDevices, managedGroups)
 
+	// The devices are rendered on up to renderWorkers goroutines (see
+	// forEachParallel). Rendering a device only reads the render context,
+	// except for its caches, which are safe for concurrent use (see
+	// globalCtyValue, groupSetVariables); results and errors are kept by
+	// device, so that the result and the error, of the first failing device
+	// in model order, are the same as of a serial render.
+	devices := make([]map[string]any, 0, len(managed))
+	for _, deviceRaw := range managed {
+		if device, ok := deviceRaw.(map[string]any); ok {
+			devices = append(devices, device)
+		}
+	}
+	workers := renderWorkers()
+	renderedDevices := make([]any, len(devices))
+	errs := make([]error, len(devices))
+	firstError := func() error {
+		for i, err := range errs {
+			if err != nil {
+				return fmt.Errorf("device %v: %w", getStringVal(devices[i], "name", ""), err)
+			}
+		}
+		return nil
+	}
+
 	// 4. A plain model (see plainModel) skips the render pipeline
 	if rctx.plainModel() {
-		renderedDevices := make([]any, 0, len(managed))
-		for _, deviceRaw := range managed {
-			device := deviceRaw.(map[string]any)
-			rendered, err := rctx.renderPlainDevice(device)
-			if err != nil {
-				return nil, fmt.Errorf("device %v: %w", getStringVal(device, "name", ""), err)
-			}
-			renderedDevices = append(renderedDevices, rendered)
+		forEachParallel(len(devices), workers, func(i int) {
+			renderedDevices[i], errs[i] = rctx.renderPlainDevice(devices[i])
+		})
+		if err := firstError(); err != nil {
+			return nil, err
 		}
 		return map[string]any{arch: map[string]any{"devices": renderedDevices}}, nil
 	}
@@ -744,44 +762,41 @@ func renderDeviceConfigsMemo(model map[string]any, fileTemplates map[string]stri
 	// 5. Process each device. With variable schemas, the variables of every
 	// device are prepared and checked first, so that schema errors are
 	// reported before templates fail on the same variables.
-	var prepared []*preparedDevice
+	prepared := make([]*preparedDevice, len(devices))
 	if len(rctx.schemas) > 0 {
+		checks := make([][]error, len(devices))
+		forEachParallel(len(devices), workers, func(i int) {
+			if prepared[i], errs[i] = prepareDevice(rctx, devices[i]); errs[i] == nil {
+				checks[i] = prepared[i].checkSchemas()
+			}
+		})
 		var problems []deviceProblem
-		for _, deviceRaw := range managed {
-			device, ok := deviceRaw.(map[string]any)
-			if !ok {
-				continue
+		for i := range devices {
+			if errs[i] != nil {
+				return nil, firstError()
 			}
-			p, err := prepareDevice(rctx, device)
-			if err != nil {
-				return nil, fmt.Errorf("device %v: %w", p.name, err)
+			for _, err := range checks[i] {
+				problems = append(problems, deviceProblem{device: prepared[i].name, err: err})
 			}
-			for _, err := range p.checkSchemas() {
-				problems = append(problems, deviceProblem{device: p.name, err: err})
-			}
-			prepared = append(prepared, p)
 		}
 		if err := joinDeviceProblems(problems); err != nil {
 			return nil, err
 		}
 	}
-	renderedDevices := make([]any, 0, len(managed))
-	for _, deviceRaw := range managed {
-		device, ok := deviceRaw.(map[string]any)
-		if !ok {
-			continue
+	forEachParallel(len(devices), workers, func(i int) {
+		p := prepared[i]
+		if p == nil {
+			if p, errs[i] = prepareDevice(rctx, devices[i]); errs[i] != nil {
+				return
+			}
 		}
-		var p *preparedDevice
-		if prepared != nil {
-			p, prepared = prepared[0], prepared[1:]
-		} else if p, err = prepareDevice(rctx, device); err != nil {
-			return nil, fmt.Errorf("device %v: %w", p.name, err)
-		}
-		rendered, err := p.render()
-		if err != nil {
-			return nil, fmt.Errorf("device %v: %w", p.name, err)
-		}
-		renderedDevices = append(renderedDevices, rendered)
+		// The variables of the device, with its memo of set directives, are
+		// only kept while it is rendered
+		prepared[i] = nil
+		renderedDevices[i], errs[i] = p.render()
+	})
+	if err := firstError(); err != nil {
+		return nil, err
 	}
 
 	// 6. Return result
@@ -1020,9 +1035,6 @@ func prepareDevice(rctx *renderContext, device map[string]any) (*preparedDevice,
 // render renders a prepared device.
 func (p *preparedDevice) render() (map[string]any, error) {
 	rctx, device, deviceName := p.rctx, p.device, p.name
-	// The memo of set directives is only kept while the device is rendered
-	// (a closure, as rctx.memos may be created while rendering)
-	defer func() { delete(rctx.memos, deviceName) }()
 	ctyVars, scope, groups := p.ctyVars, p.scope, p.groups
 
 	// 4b. Process file templates
@@ -1519,7 +1531,10 @@ func applyDefaults(config map[string]any, defaults map[string]any) {
 	for key, defVal := range defaults {
 		configVal, exists := config[key]
 		if !exists {
-			config[key] = defVal
+			// A copy, as the defaults are shared by all devices, which are
+			// rendered concurrently and whose configurations may be changed
+			// later (e.g. by interface groups)
+			config[key] = deepCopy(defVal)
 			continue
 		}
 
