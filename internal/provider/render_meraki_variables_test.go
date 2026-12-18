@@ -451,7 +451,7 @@ meraki:
 func TestEvaluateMerakiVariables(t *testing.T) {
 	// No expressions: returned as is
 	vars := map[string]any{"a": 1, "b": []any{"x"}}
-	got, computed, err := evaluateMerakiVariables(vars, make(merakiExpressionCache), false)
+	got, computed, err := evaluateMerakiVariables(vars, newMerakiExpressionCache(), false)
 	if err != nil || computed || !reflect.DeepEqual(got, vars) {
 		t.Errorf("no expressions: got %#v, %v, %v", got, computed, err)
 	}
@@ -464,7 +464,7 @@ func TestEvaluateMerakiVariables(t *testing.T) {
 		"aps":  []any{1, "${one}"},
 		"one":  3,
 	}
-	got, computed, err = evaluateMerakiVariables(vars, make(merakiExpressionCache), false)
+	got, computed, err = evaluateMerakiVariables(vars, newMerakiExpressionCache(), false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

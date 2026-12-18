@@ -569,33 +569,35 @@ nxos:
 	}
 }
 
-// The memo of a device is dropped once it is rendered.
-func TestDeviceMemo_FreedAfterDevice(t *testing.T) {
+// The memo of a device belongs to the variables of the device: variables
+// derived from them share it, the variables of other devices have their own,
+// and it is dropped with them once the device is rendered.
+func TestDeviceMemo_PerDeviceVariables(t *testing.T) {
 	model := mustYamlModel(t, memoCountModel)
-	installMemoCounter(t)
 	rctx, err := extractRenderContext(model, "nxos", memoCountTemplates, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range rctx.devices {
-		p, err := prepareDevice(rctx, d.(map[string]any))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := p.render(); err != nil {
-			t.Fatal(err)
-		}
-		if len(rctx.memos) != 0 {
-			t.Fatalf("after %s: %d memos kept: %v", p.name, len(rctx.memos), rctx.memos)
-		}
-	}
-	// It was used: rendering fills the memo while the device renders
-	vars := newTemplateVars(rctx, "test", map[string]any{}, "leaf1")
-	if _, err := renderDeviceTemplate("%{ set x = length(DEVICES) }${x}", vars); err != nil {
+	leaf1 := newTemplateVars(rctx, "test", map[string]any{}, "leaf1")
+	derived := leaf1.derive("derived", map[string]any{"x": 1})
+	other := newTemplateVars(rctx, "test", map[string]any{}, "leaf1")
+	if _, err := renderDeviceTemplate("%{ set x = length(DEVICES) }${x}", leaf1); err != nil {
 		t.Fatal(err)
 	}
-	if m := rctx.memos["leaf1"]; m == nil || len(m.entries) != 1 {
+	if _, err := derived.get(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.get(); err != nil {
+		t.Fatal(err)
+	}
+	if m := leaf1.memo(); m == nil || len(m.entries) != 1 {
 		t.Errorf("memo of leaf1 = %v, want one entry", m)
+	}
+	if derived.memo() != leaf1.memo() {
+		t.Errorf("derived variables have their own memo")
+	}
+	if other.memo() == leaf1.memo() {
+		t.Errorf("variables of another render of leaf1 share the memo")
 	}
 }
 

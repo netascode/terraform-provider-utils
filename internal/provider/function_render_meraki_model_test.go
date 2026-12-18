@@ -42,7 +42,7 @@ func mustYamlModel(tb testing.TB, s string) map[string]any {
 	return m
 }
 
-func firstNetwork(t *testing.T, result map[string]any) map[string]any {
+func firstNetwork(t testing.TB, result map[string]any) map[string]any {
 	t.Helper()
 	meraki := getMapVal(result, "meraki")
 	domain := toMapStringAny(getSliceVal(meraki, "domains")[0])

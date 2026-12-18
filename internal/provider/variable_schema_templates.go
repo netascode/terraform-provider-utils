@@ -362,15 +362,12 @@ type merakiSchema struct {
 // parsedSchema returns the variable schema of a template (nil if it has none),
 // parsed on first use.
 func (s *merakiTemplateSet) parsedSchema(name string) (*variableSchema, error) {
-	if c, ok := s.parsed[name]; ok {
+	if c, ok := cacheLoad(&s.mu, &s.parsed, name); ok {
 		return c.schema, c.err
 	}
 	c := &merakiSchema{}
 	c.schema, c.err = templateVariableSchema(name, s.templates[name])
-	if s.parsed == nil {
-		s.parsed = make(map[string]*merakiSchema)
-	}
-	s.parsed[name] = c
+	c = cacheStore(&s.mu, &s.parsed, name, c)
 	return c.schema, c.err
 }
 
@@ -379,23 +376,28 @@ func (s *merakiTemplateSet) parsedSchema(name string) (*variableSchema, error) {
 // declared by itself and the templates it inherits from. Its inheritance must
 // be resolved (see expand).
 func (s *merakiTemplateSet) schemaOf(name string, fileTemplates map[string]string) (*variableSchema, error) {
-	if c, ok := s.schemas[name]; ok {
+	if c, ok := cacheLoad(&s.mu, &s.schemas, name); ok {
 		return c.schema, c.err
 	}
+	c := s.checkedSchema(name, fileTemplates)
+	c = cacheStore(&s.mu, &s.schemas, name, c)
+	return c.schema, c.err
+}
+
+// checkedSchema returns the variable schema of a template, checked as
+// described in schemaOf.
+func (s *merakiTemplateSet) checkedSchema(name string, fileTemplates map[string]string) *merakiSchema {
 	c := &merakiSchema{}
-	if s.schemas == nil {
-		s.schemas = make(map[string]*merakiSchema)
-	}
-	s.schemas[name] = c
 	tmpl := s.templates[name]
 	c.schema, c.err = s.parsedSchema(name)
 	if c.err != nil || c.schema == nil {
-		return c.schema, c.err
+		return c
 	}
 	// The schemas of the templates it inherits from; their errors are reported
 	// with them, as they are applied too
-	inherited := make([]*variableSchema, 0, len(s.precedence[name]))
-	for _, parent := range s.precedence[name] {
+	precedence, _ := cacheLoad(&s.mu, &s.precedence, name)
+	inherited := make([]*variableSchema, 0, len(precedence))
+	for _, parent := range precedence {
 		if parent == name {
 			continue
 		}
@@ -418,7 +420,7 @@ func (s *merakiTemplateSet) schemaOf(name string, fileTemplates map[string]strin
 		c.err = errors.Join(undeclaredReferenceErrors(name, undeclared)...)
 		c.schema = nil
 	}
-	return c.schema, c.err
+	return c
 }
 
 // familyDeclarations returns the variables declared by the templates of a
@@ -428,7 +430,7 @@ func (s *merakiTemplateSet) schemaOf(name string, fileTemplates map[string]strin
 // memoized and shared, so it must not be modified.
 func (s *merakiTemplateSet) familyDeclarations(family []string, fileTemplates map[string]string) (map[string]vsDeclaration, error) {
 	key := strings.Join(family, "\x00")
-	if d, ok := s.declarations[key]; ok {
+	if d, ok := cacheLoad(&s.mu, &s.declarations, key); ok {
 		return d, nil
 	}
 	var result map[string]vsDeclaration
@@ -452,11 +454,7 @@ func (s *merakiTemplateSet) familyDeclarations(family []string, fileTemplates ma
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("invalid variable schemas:\n%w", errors.Join(errs...))
 	}
-	if s.declarations == nil {
-		s.declarations = make(map[string]map[string]vsDeclaration)
-	}
-	s.declarations[key] = result
-	return result, nil
+	return cacheStore(&s.mu, &s.declarations, key, result), nil
 }
 
 // checkScope checks the variables of a scope against the variables declared

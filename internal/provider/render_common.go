@@ -118,10 +118,10 @@ func resolvedRenderError(err error, model map[string]any) error {
 // module defaults.
 func mergeRenderInputs(yamlStrings []string, modelDynamic types.Dynamic, defaultsYaml string) (map[string]any, map[string]any, error) {
 	// 1. YAML decode + merge (preserving !env tags as literal strings)
+	docs, errs := decodeYamlStrings(yamlStrings)
 	merged := NewOrderedMap(0)
-	for _, yamlStr := range yamlStrings {
-		decoded, err := yamlDecode(yamlStr)
-		if err != nil {
+	for i, decoded := range docs {
+		if err := errs[i]; err != nil {
 			return nil, nil, fmt.Errorf("decoding YAML string: %w", err)
 		}
 		if decoded != nil {
@@ -189,6 +189,20 @@ func mergeRenderInputs(yamlStrings []string, modelDynamic types.Dynamic, default
 	}
 
 	return model, defaults, nil
+}
+
+// decodeYamlStrings decodes the YAML strings (see yamlDecode) on up to
+// renderWorkers goroutines and returns the decoded documents and decoding
+// errors by index, to be merged in order. Decoding is most of the time of
+// merging many large documents, such as the device configurations rendered
+// by an abstraction module; merging them is not.
+func decodeYamlStrings(yamlStrings []string) ([]any, []error) {
+	docs := make([]any, len(yamlStrings))
+	errs := make([]error, len(yamlStrings))
+	forEachParallel(len(yamlStrings), renderWorkers(), func(i int) {
+		docs[i], errs[i] = yamlDecode(yamlStrings[i])
+	})
+	return docs, errs
 }
 
 // lookupFileTemplate looks up a file template by path, falling back to a

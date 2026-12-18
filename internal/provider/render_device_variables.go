@@ -70,17 +70,27 @@ type cachedVariables struct {
 // groupSetVariables returns the global variables with the variables of the
 // device groups merged on top. The result is cached by set of device groups,
 // as it is the same for all devices in the same device groups; it is shared,
-// so it must not be modified.
+// so it must not be modified. Devices rendered concurrently may merge the
+// variables of the same set at the same time; the first result cached is kept.
 func (rctx *renderContext) groupSetVariables(lv deviceLevels) (map[string]any, error) {
-	if c, ok := rctx.groupSetVars[lv.key]; ok {
+	rctx.varsMu.Lock()
+	c, ok := rctx.groupSetVars[lv.key]
+	rctx.varsMu.Unlock()
+	if ok {
 		return c.vars, c.err
 	}
 	vars, err := rctx.mergeGroupSetVariables(lv)
+	c = &cachedVariables{vars: vars, err: err}
+	rctx.varsMu.Lock()
+	defer rctx.varsMu.Unlock()
+	if cached, ok := rctx.groupSetVars[lv.key]; ok {
+		return cached.vars, cached.err
+	}
 	if rctx.groupSetVars == nil {
 		rctx.groupSetVars = make(map[string]*cachedVariables)
 	}
-	rctx.groupSetVars[lv.key] = &cachedVariables{vars: vars, err: err}
-	return vars, err
+	rctx.groupSetVars[lv.key] = c
+	return c.vars, c.err
 }
 
 func (rctx *renderContext) mergeGroupSetVariables(lv deviceLevels) (map[string]any, error) {
@@ -106,12 +116,16 @@ type cachedDevice struct {
 // deep merged in increasing order of precedence. They are cached per device,
 // as both the rendering of the device and DEVICES need them. The variables may
 // share values with the model and the cache, so they must not be modified.
+// Like groupSetVariables, the first result cached is kept.
 func (rctx *renderContext) deviceVariables(device map[string]any) (deviceLevels, map[string]any, error) {
 	key := reflect.ValueOf(device).Pointer()
-	if c, ok := rctx.deviceVars[key]; ok {
+	rctx.varsMu.Lock()
+	c, ok := rctx.deviceVars[key]
+	rctx.varsMu.Unlock()
+	if ok {
 		return c.levels, c.vars, c.err
 	}
-	c := &cachedDevice{levels: rctx.levelsOf(device)}
+	c = &cachedDevice{levels: rctx.levelsOf(device)}
 	base, err := rctx.groupSetVariables(c.levels)
 	if err == nil {
 		c.vars, err = mergeDeviceVariables(base, getMapVal(device, "variables"))
@@ -122,6 +136,11 @@ func (rctx *renderContext) deviceVariables(device map[string]any) (deviceLevels,
 		}
 	}
 	c.err = err
+	rctx.varsMu.Lock()
+	defer rctx.varsMu.Unlock()
+	if cached, ok := rctx.deviceVars[key]; ok {
+		return cached.levels, cached.vars, cached.err
+	}
 	if rctx.deviceVars == nil {
 		rctx.deviceVars = make(map[uintptr]*cachedDevice)
 	}

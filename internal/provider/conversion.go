@@ -146,13 +146,45 @@ func convertDynamicToNative(d types.Dynamic) (any, error) {
 	}
 }
 
-// convertNativeToDynamic converts a native Go type to types.Dynamic with proper type handling
+// convertNativeToDynamic converts a native Go type to types.Dynamic with proper type handling.
+// The outermost large list of maps (see parallelListMinMaps), such as the
+// devices of render_device_configs or the networks of an organization of
+// render_meraki_model, is converted in parallel.
 func convertNativeToDynamic(ctx context.Context, val any) (types.Dynamic, error) {
-	return convertNativeToDynamicWithDepth(ctx, val, 0)
+	return convertNativeToDynamicWithDepth(ctx, val, 0, true)
 }
 
-// convertNativeToDynamicWithDepth converts a native Go type to types.Dynamic with recursion depth tracking
-func convertNativeToDynamicWithDepth(ctx context.Context, val any, depth int) (types.Dynamic, error) {
+// parallelListMinMaps is the number of map elements from which a list is
+// converted on up to renderWorkers goroutines, one element per task: maps,
+// such as devices or networks, are worth a task, scalars and small lists are
+// not.
+const parallelListMinMaps = 16
+
+// parallelList reports whether a list has enough map elements to convert it
+// in parallel (see parallelListMinMaps).
+func parallelList(list []any) bool {
+	if len(list) < parallelListMinMaps {
+		return false
+	}
+	maps := 0
+	for _, elem := range list {
+		switch elem.(type) {
+		case map[string]any, *OrderedMap:
+			if maps++; maps >= parallelListMinMaps {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// convertNativeToDynamicWithDepth converts a native Go type to types.Dynamic with recursion depth tracking.
+// If parallel is set, the first large list of maps found (see parallelList) is
+// converted in parallel, and the values within its elements serially, so that
+// lists within them do not start goroutines of their own. Elements keep their
+// position, and of failing elements, the error of the first one is returned,
+// as in a serial conversion.
+func convertNativeToDynamicWithDepth(ctx context.Context, val any, depth int, parallel bool) (types.Dynamic, error) {
 	// Security control: prevent stack overflow from deep recursion
 	if depth > 100 {
 		return types.DynamicNull(), fmt.Errorf("maximum recursion depth exceeded (100 levels)")
@@ -186,13 +218,19 @@ func convertNativeToDynamicWithDepth(ctx context.Context, val any, depth int) (t
 	case []any:
 		elements := make([]attr.Value, len(v))
 		elementTypes := make([]attr.Type, len(v))
-		for i, elem := range v {
-			dynElem, err := convertNativeToDynamicWithDepth(ctx, elem, depth+1)
+		workers := 1
+		if parallel && parallelList(v) {
+			workers, parallel = renderWorkers(), false
+		}
+		errs := make([]error, len(v))
+		forEachParallel(len(v), workers, func(i int) {
+			elements[i], errs[i] = convertNativeToDynamicWithDepth(ctx, v[i], depth+1, parallel)
+			elementTypes[i] = types.DynamicType
+		})
+		for i, err := range errs {
 			if err != nil {
 				return types.DynamicNull(), fmt.Errorf("error converting list element %d: %w", i, err)
 			}
-			elements[i] = dynElem
-			elementTypes[i] = types.DynamicType
 		}
 		// Use TupleValue for arrays with potentially mixed-type elements
 		tupleVal, diag := types.TupleValue(elementTypes, elements)
@@ -204,7 +242,7 @@ func convertNativeToDynamicWithDepth(ctx context.Context, val any, depth int) (t
 		attrs := make(map[string]attr.Value)
 		attrTypes := make(map[string]attr.Type)
 		for key, elem := range v {
-			dynElem, err := convertNativeToDynamicWithDepth(ctx, elem, depth+1)
+			dynElem, err := convertNativeToDynamicWithDepth(ctx, elem, depth+1, parallel)
 			if err != nil {
 				return types.DynamicNull(), fmt.Errorf("error converting map element '%s': %w", key, err)
 			}
@@ -222,7 +260,7 @@ func convertNativeToDynamicWithDepth(ctx context.Context, val any, depth int) (t
 		attrs := make(map[string]attr.Value)
 		attrTypes := make(map[string]attr.Type)
 		for _, e := range v.Entries() {
-			dynElem, err := convertNativeToDynamicWithDepth(ctx, e.Value, depth+1)
+			dynElem, err := convertNativeToDynamicWithDepth(ctx, e.Value, depth+1, parallel)
 			if err != nil {
 				return types.DynamicNull(), fmt.Errorf("error converting map element '%s': %w", e.Key, err)
 			}

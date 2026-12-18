@@ -78,23 +78,20 @@ func (r YamlMergeFunction) Run(ctx context.Context, req function.RunRequest, res
 
 	merged := NewOrderedMap(0)
 	merger := newListMerger(merged, true)
-	for i, input := range input {
-		decoded, err := yamlDecode(input)
-		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error reading YAML string: "+err.Error()))
+	for i, doc := range decodeYamlMergeInputs(input) {
+		if doc.decodeErr != nil {
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error reading YAML string: "+doc.decodeErr.Error()))
 			return
 		}
-		if decoded == nil {
+		if doc.resolveErr != nil {
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+doc.resolveErr.Error()))
+			return
+		}
+		if doc.value == nil {
 			continue
 		}
 
-		resolved, err := resolveYamlTags(decoded)
-		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+err.Error()))
-			return
-		}
-
-		data, ok := resolved.(*OrderedMap)
+		data, ok := doc.value.(*OrderedMap)
 		if !ok {
 			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error reading YAML string: expected a YAML mapping at the top level"))
 			return
@@ -113,4 +110,30 @@ func (r YamlMergeFunction) Run(ctx context.Context, req function.RunRequest, res
 	}
 
 	resp.Error = function.ConcatFuncErrors(resp.Result.Set(ctx, output))
+}
+
+// yamlMergeInput is an input of yaml_merge, decoded with its tags resolved
+// (nil for an empty document), or the error decoding it or resolving its tags.
+type yamlMergeInput struct {
+	value      any
+	decodeErr  error
+	resolveErr error
+}
+
+// decodeYamlMergeInputs decodes the inputs of yaml_merge and resolves their
+// tags, on up to renderWorkers goroutines (see decodeYamlStrings), to be
+// merged in order.
+func decodeYamlMergeInputs(inputs []string) []yamlMergeInput {
+	docs := make([]yamlMergeInput, len(inputs))
+	forEachParallel(len(inputs), renderWorkers(), func(i int) {
+		decoded, err := yamlDecode(inputs[i])
+		if err != nil {
+			docs[i].decodeErr = err
+			return
+		}
+		if decoded != nil {
+			docs[i].value, docs[i].resolveErr = resolveYamlTags(decoded)
+		}
+	})
+	return docs
 }

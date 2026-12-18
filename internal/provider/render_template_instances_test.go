@@ -379,7 +379,7 @@ nxos:
 
 // benchmarkInstancesModel returns a model with leaves devices, an endpoint
 // instance per device with items items, and globalVars global variables.
-func benchmarkInstancesModel(b *testing.B, leaves, items, globalVars int) map[string]any {
+func benchmarkInstancesModel(b testing.TB, leaves, items, globalVars int) map[string]any {
 	b.Helper()
 	var sb strings.Builder
 	sb.WriteString("nxos:\n  templates:\n    - name: endpoint\n      type: file\n      file: templates/endpoint.yaml\n")
