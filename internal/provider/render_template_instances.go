@@ -559,11 +559,7 @@ func renderTemplateInstances(rctx *renderContext, deviceName string, scope *varS
 				if content == "" {
 					continue
 				}
-				values, err := vars.get()
-				if err != nil {
-					return nil, nil, err
-				}
-				rendered, err := renderHCLTemplateWithFunctions(content, values, deviceTemplateFunctions)
+				rendered, err := renderDeviceTemplate(content, vars)
 				if err != nil {
 					return nil, nil, fmt.Errorf("%s: cli template %q: %w", label, inst.template, err)
 				}

@@ -68,19 +68,22 @@ type templateEdit struct {
 
 // rewriteSetDirectives rewrites the set directives of a template to for
 // directives (see above) and returns the rewritten template with its edits,
-// in order. Templates the lexer reports errors for are returned unchanged, as
-// parsing them reports the errors.
-func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, error) {
+// in order, and the offsets in the rewritten template of the opening brackets
+// of the rewritten set directives (`[` of `for name in [expression]`).
+// Templates the lexer reports errors for are returned unchanged, as parsing
+// them reports the errors.
+func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, map[int]bool, error) {
 	if !setDirectivePattern.Match(src) {
-		return src, nil, nil
+		return src, nil, nil, nil
 	}
 	tokens, diags := hclsyntax.LexTemplate(src, filename, templateStartPos)
 	if diags.HasErrors() {
-		return src, nil, nil
+		return src, nil, nil, nil
 	}
 
 	var out bytes.Buffer
 	var edits []templateEdit
+	setStarts := make(map[int]bool)
 	last := 0 // offset of the first byte of src not yet written to out
 	// replace writes the template up to orig, then text in place of the bytes
 	// [orig, origEnd)
@@ -134,7 +137,7 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, 
 				}
 			case "set":
 				if err := checkSetDirective(src, filename, tokens[i:end+1]); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				equals, seqEnd := tokens[i+3], tokens[end]
 				// "set" and "for" have the same length, so that it needs no edit
@@ -142,6 +145,7 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, 
 				out.WriteString("for")
 				last = keyword.Range.End.Byte
 				replace(equals.Range.Start.Byte, equals.Range.End.Byte, " in [")
+				setStarts[out.Len()-1] = true
 				replace(seqEnd.Range.Start.Byte, seqEnd.Range.Start.Byte, "]")
 				open[len(open)-1]++
 			}
@@ -154,10 +158,10 @@ func rewriteSetDirectives(src []byte, filename string) ([]byte, []templateEdit, 
 		closeSets(eof, []byte("%{"), frame)
 	}
 	if len(edits) == 0 {
-		return src, nil, nil
+		return src, nil, nil, nil
 	}
 	out.Write(src[last:])
-	return out.Bytes(), edits, nil
+	return out.Bytes(), edits, setStarts, nil
 }
 
 // matchingSequenceEnd returns the index of the token ending the interpolation
@@ -208,6 +212,9 @@ type hclTemplate struct {
 	// changes (both nil if the template has no set directives)
 	rewritten []byte
 	edits     []templateEdit
+	// memoized is the number of set directives wrapped for the device memo
+	// (see annotateDeviceMemo)
+	memoized int
 }
 
 // value evaluates the template.
@@ -317,7 +324,7 @@ func parseTemplate(src, filename string) (*hclTemplate, error) {
 }
 
 func parseTemplateUncached(src, filename string) (*hclTemplate, error) {
-	rewritten, edits, err := rewriteSetDirectives([]byte(src), filename)
+	rewritten, edits, setStarts, err := rewriteSetDirectives([]byte(src), filename)
 	if err != nil {
 		return nil, fmt.Errorf("parsing template: %w", err)
 	}
@@ -328,6 +335,10 @@ func parseTemplateUncached(src, filename string) (*hclTemplate, error) {
 	expr, diags := hclsyntax.ParseTemplate(rewritten, filename, templateStartPos)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("parsing template: %s", tmpl.originalDiagnostics(diags).Error())
+	}
+	// Before the template is cached and shared (see device_memo.go)
+	if len(setStarts) > 0 {
+		tmpl.memoized = annotateDeviceMemo(expr, &memoScope{}, setStarts)
 	}
 	tmpl.expr = expr
 	return tmpl, nil

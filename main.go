@@ -35,8 +35,9 @@ import (
 //go:generate go run gen/generate_changelog.go
 
 // Run the docs generation tool, check its repository for more information on how it works and how docs
-// can be customized.
-//go:generate go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs
+// can be customized. The provider name is set explicitly, as tfplugindocs
+// otherwise derives it from the name of the directory (e.g. a git worktree).
+//go:generate go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs generate --provider-name utils --rendered-provider-name terraform-provider-utils
 
 // Shorten page titles for compatibility with other registries, e.g. OpenTofu
 //go:generate go run gen/docs_postprocess.go

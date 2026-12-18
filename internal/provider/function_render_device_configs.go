@@ -380,6 +380,25 @@ type renderContext struct {
 	groupSetVars map[string]*cachedVariables
 	// deviceVars caches the device groups and variables by device (see deviceVariables)
 	deviceVars map[uintptr]*cachedDevice
+	// noMemo turns off the per-device memo of set directives (for tests)
+	noMemo bool
+	// memos holds the memo of set directives of the devices being rendered,
+	// by device name (see device_memo.go and preparedDevice.render)
+	memos map[string]*deviceMemo
+}
+
+// memoFor returns the memo of set directives of the named device, creating it
+// on first use.
+func (rctx *renderContext) memoFor(device string) *deviceMemo {
+	if memo, ok := rctx.memos[device]; ok {
+		return memo
+	}
+	if rctx.memos == nil {
+		rctx.memos = make(map[string]*deviceMemo)
+	}
+	memo := newDeviceMemo()
+	rctx.memos[device] = memo
+	return memo
 }
 
 // globalCtyValue returns the GLOBAL variable (the whole architecture config) as
@@ -601,6 +620,9 @@ type templateVars struct {
 	values map[string]cty.Value
 	err    error
 	done   bool
+	// shadowsBuiltin is set if a user variable replaces a built-in variable
+	// (GLOBAL, DEVICES, DEVICE or ITEMS), known once the values are converted
+	shadowsBuiltin bool
 }
 
 func newTemplateVars(rctx *renderContext, label string, native map[string]any, device string) *templateVars {
@@ -610,9 +632,16 @@ func newTemplateVars(rctx *renderContext, label string, native map[string]any, d
 func (v *templateVars) get() (map[string]cty.Value, error) {
 	if !v.done {
 		if v.base != nil {
+			// overlayVarsToCty converts the base variables first
 			v.values, v.err = v.rctx.overlayVarsToCty(v.base, v.native)
+			v.shadowsBuiltin = v.base.shadowsBuiltin
 		} else {
 			v.values, v.err = v.rctx.varsToCty(v.native, v.device)
+		}
+		for k := range v.native {
+			if builtinVariables[k] {
+				v.shadowsBuiltin = true
+			}
 		}
 		if v.err != nil {
 			v.err = fmt.Errorf("%s: %w", v.label, v.err)
@@ -620,6 +649,40 @@ func (v *templateVars) get() (map[string]cty.Value, error) {
 		v.done = true
 	}
 	return v.values, v.err
+}
+
+// memo returns the memo of set directives of the device, or nil if the
+// variables have no device or a user variable replaces a built-in variable,
+// as the memo assumes the built-in variables of the device. It must be called
+// after get.
+func (v *templateVars) memo() *deviceMemo {
+	if v.device == "" || v.shadowsBuiltin || v.rctx.noMemo {
+		return nil
+	}
+	return v.rctx.memoFor(v.device)
+}
+
+// renderDeviceTemplate renders a template (file or CLI template) of a device
+// with the variables, using the memo of set directives of the device. All
+// templates rendered for a device go through it or renderDeviceTemplateValue.
+func renderDeviceTemplate(content string, vars *templateVars) (string, error) {
+	values, err := vars.get()
+	if err != nil {
+		return "", err
+	}
+	return renderHCLTemplateMemo(content, values, deviceTemplateFunctions, vars)
+}
+
+// renderDeviceTemplateValue renders a template string of a device's model
+// (model templates, configurations, interface groups) to a native value with
+// the variables (see renderHCLTemplateValue), using the memo of set
+// directives of the device.
+func renderDeviceTemplateValue(content string, vars *templateVars) (any, error) {
+	values, err := vars.get()
+	if err != nil {
+		return nil, err
+	}
+	return renderHCLTemplateValueMemo(content, values, deviceTemplateFunctions, vars)
 }
 
 // matchedGroup is a device group the device belongs to, with the variables of its templates.
@@ -632,6 +695,22 @@ type matchedGroup struct {
 // renderDeviceConfigs is the core pipeline.
 // If resolveVarTags is set, !env tags in template variables are resolved before rendering.
 func renderDeviceConfigs(model map[string]any, fileTemplates map[string]string, managedDevices, managedGroups []string, defaults map[string]any, resolveVarTags bool) (map[string]any, error) {
+	render := func(memo bool) (map[string]any, error) {
+		return renderDeviceConfigsMemo(model, fileTemplates, managedDevices, managedGroups, defaults, resolveVarTags, memo)
+	}
+	if deviceMemoCheck != nil {
+		return deviceMemoCheck(render)
+	}
+	return render(deviceMemoEnabled)
+}
+
+// deviceMemoCheck, if set (by tests), renders in place of renderDeviceConfigs,
+// to compare the results with and without the memo of set directives.
+var deviceMemoCheck func(render func(memo bool) (map[string]any, error)) (map[string]any, error)
+
+// renderDeviceConfigsMemo is renderDeviceConfigs, with the memo of set
+// directives if memo is set (see device_memo.go).
+func renderDeviceConfigsMemo(model map[string]any, fileTemplates map[string]string, managedDevices, managedGroups []string, defaults map[string]any, resolveVarTags, memo bool) (map[string]any, error) {
 	// 1. Discover architecture
 	arch, err := discoverArchitecture(model)
 	if err != nil {
@@ -643,6 +722,7 @@ func renderDeviceConfigs(model map[string]any, fileTemplates map[string]string, 
 	if err != nil {
 		return nil, err
 	}
+	rctx.noMemo = !memo
 
 	// 3. Filter managed devices
 	managed := filterManagedDevices(rctx, managedDevices, managedGroups)
@@ -940,6 +1020,9 @@ func prepareDevice(rctx *renderContext, device map[string]any) (*preparedDevice,
 // render renders a prepared device.
 func (p *preparedDevice) render() (map[string]any, error) {
 	rctx, device, deviceName := p.rctx, p.device, p.name
+	// The memo of set directives is only kept while the device is rendered
+	// (a closure, as rctx.memos may be created while rendering)
+	defer func() { delete(rctx.memos, deviceName) }()
 	ctyVars, scope, groups := p.ctyVars, p.scope, p.groups
 
 	// 4b. Process file templates
@@ -1213,11 +1296,7 @@ func processFileTemplates(rctx *renderContext, templateNames []string, source va
 		if err != nil {
 			return nil, err
 		}
-		values, err := vars.get()
-		if err != nil {
-			return nil, err
-		}
-		rendered, err := renderHCLTemplateWithFunctions(content, values, deviceTemplateFunctions)
+		rendered, err := renderDeviceTemplate(content, vars)
 		if err != nil {
 			return nil, fmt.Errorf("rendering file template %q: %w", name, err)
 		}
@@ -1302,11 +1381,7 @@ func renderTemplateValues(v any, vars *templateVars) (any, error) {
 		if !deviceModelTemplate(val) {
 			return val, nil
 		}
-		values, err := vars.get()
-		if err != nil {
-			return nil, err
-		}
-		return renderHCLTemplateValueWithFunctions(val, values, deviceTemplateFunctions)
+		return renderDeviceTemplateValue(val, vars)
 	default:
 		return v, nil
 	}
@@ -1500,11 +1575,7 @@ func collectCliTemplates(rctx *renderContext, device map[string]any, scope *varS
 		if err != nil {
 			return "", err
 		}
-		values, err := vars.get()
-		if err != nil {
-			return "", err
-		}
-		return renderHCLTemplateWithFunctions(content, values, deviceTemplateFunctions)
+		return renderDeviceTemplate(content, vars)
 	}
 
 	// Global CLI templates

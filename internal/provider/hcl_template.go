@@ -41,19 +41,15 @@ func renderHCLTemplate(tmpl string, vars map[string]cty.Value) (string, error) {
 // renderHCLTemplateWithFunctions is renderHCLTemplate with a different set of
 // functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (string, error) {
-	parsed, err := parseTemplate(tmpl, "template")
+	return renderHCLTemplateMemo(tmpl, vars, funcs, nil)
+}
+
+// renderHCLTemplateMemo is renderHCLTemplateWithFunctions with the device memo
+// of set directives (see device_memo.go) from memo, if it is not nil.
+func renderHCLTemplateMemo(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function, memo memoSource) (string, error) {
+	val, err := evaluateHCLTemplate(tmpl, vars, funcs, memo)
 	if err != nil {
 		return "", err
-	}
-
-	ctx := &hcl.EvalContext{
-		Variables: vars,
-		Functions: funcs,
-	}
-
-	val, diags := parsed.value(ctx)
-	if diags.HasErrors() {
-		return "", fmt.Errorf("evaluating template: %s", diags.Error())
 	}
 
 	if val.Type() != cty.String {
@@ -74,9 +70,27 @@ func renderHCLTemplateValue(tmpl string, vars map[string]cty.Value) (any, error)
 // renderHCLTemplateValueWithFunctions is renderHCLTemplateValue with a
 // different set of functions (e.g. deviceTemplateFunctions).
 func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function) (any, error) {
-	parsed, err := parseTemplate(tmpl, "template")
+	return renderHCLTemplateValueMemo(tmpl, vars, funcs, nil)
+}
+
+// renderHCLTemplateValueMemo is renderHCLTemplateValueWithFunctions with the
+// device memo of set directives (see device_memo.go) from memo, if it is not
+// nil.
+func renderHCLTemplateValueMemo(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function, memo memoSource) (any, error) {
+	val, err := evaluateHCLTemplate(tmpl, vars, funcs, memo)
 	if err != nil {
 		return nil, err
+	}
+
+	return ctyToNative(val), nil
+}
+
+// evaluateHCLTemplate parses (see parseTemplate) and evaluates a template,
+// with the device memo from memo if the template has memoized set directives.
+func evaluateHCLTemplate(tmpl string, vars map[string]cty.Value, funcs map[string]function.Function, memo memoSource) (cty.Value, error) {
+	parsed, err := parseTemplate(tmpl, "template")
+	if err != nil {
+		return cty.NilVal, err
 	}
 
 	ctx := &hcl.EvalContext{
@@ -84,12 +98,15 @@ func renderHCLTemplateValueWithFunctions(tmpl string, vars map[string]cty.Value,
 		Functions: funcs,
 	}
 
-	val, diags := parsed.value(ctx)
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("evaluating template: %s", diags.Error())
+	if memo != nil && parsed.memoized > 0 {
+		ctx = withDeviceMemo(ctx, memo.memo())
 	}
 
-	return ctyToNative(val), nil
+	val, diags := parsed.value(ctx)
+	if diags.HasErrors() {
+		return cty.NilVal, fmt.Errorf("evaluating template: %s", diags.Error())
+	}
+	return val, nil
 }
 
 // ctyToNative converts a cty.Value to a native Go value.
