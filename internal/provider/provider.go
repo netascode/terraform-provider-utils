@@ -76,7 +76,8 @@ func (p *utilsProvider) Functions(ctx context.Context) []func() function.Functio
 		NewResolveYamlTagsFunction,
 		NewRenderDeviceConfigsFunction,
 		NewRenderMerakiModelFunction,
-    NewVersionCompareFunction,
+		NewRenderModelFunction,
+		NewVersionCompareFunction,
 	}
 }
 
