@@ -453,16 +453,16 @@ func (env *renderModelEnv) evaluate() error {
 				if targetLocalsDone[a.Name] {
 					continue
 				}
+				values, failed := env.evaluateTargetLocal(a)
 				var errs []string
 				done, changed := true, false
-				for i := range env.base {
-					if env.targetLocals[i][a.Name].IsWhollyKnown() {
+				for i, v := range values {
+					if failed[i] != nil {
+						errs = append(errs, fmt.Sprintf("%s: target_locals.%s: %v", env.keys[i], a.Name, failed[i]))
 						continue
 					}
-					v, diags := a.Expr.Value(env.ctx(env.target(i, a.Name), cty.NilVal))
-					if diags.HasErrors() {
-						errs = append(errs, fmt.Sprintf("%s: target_locals.%s: %v", env.keys[i], a.Name, diagsError(diags)))
-						continue
+					if v == cty.NilVal {
+						continue // known before
 					}
 					if !v.IsWhollyKnown() {
 						done = false
@@ -607,59 +607,21 @@ func renderModel(yamlStrings []string, defaultsYaml string, files map[string]str
 	}
 
 	// 1. Merge the input, then its defaults section on top of the module's
-	merged := NewOrderedMap(0)
-	for i, s := range yamlStrings {
-		decoded, err := yamlDecode(s)
-		if err != nil {
-			return nil, fmt.Errorf("decoding YAML string %d: %w", i, err)
-		}
-		if decoded != nil {
-			if _, err := MergeMaps(decoded, merged, true); err != nil {
-				return nil, fmt.Errorf("merging YAML string %d: %w", i, err)
-			}
-		}
-	}
-	defaults, err := renderModelDefaults(defaultsYaml, merged)
+	data, defaults, err := mergeRenderModelInput(yamlStrings, defaultsYaml)
 	if err != nil {
-		return nil, err
-	}
-	merged.Delete("defaults")
-	data, _ := orderedMapToPlainMap(merged).(map[string]any)
-	if data == nil {
-		data = map[string]any{}
-	}
-
-	env := &renderModelEnv{spec: spec, files: files}
-	if env.model, err = nativeToCty(data); err != nil {
-		return nil, err
-	}
-	if env.defaults, err = nativeToCty(defaults); err != nil {
 		return nil, err
 	}
 
 	// 2. Targets, target locals and locals
-	if err := env.evaluate(); err != nil {
+	env, err := newRenderModelEnv(spec, files, data, defaults)
+	if err != nil {
 		return nil, err
 	}
 
 	// 3. Templates per target
-	result := &renderModelResult{targets: make(map[string]string, len(env.base))}
-	var errs []string
-	for i := range env.base {
-		doc, err := env.renderTarget(i)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", env.keys[i], err))
-			continue
-		}
-		s, err := yamlEncode(doc)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: encoding: %v", env.keys[i], err))
-			continue
-		}
-		result.targets[env.keys[i]] = s
-	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("rendering failed:\n%s", strings.Join(errs, "\n"))
+	result := &renderModelResult{}
+	if result.targets, err = env.renderTargets(renderWorkers()); err != nil {
+		return nil, err
 	}
 
 	// 4. Targets and locals, for review and tests
@@ -672,6 +634,109 @@ func renderModel(yamlStrings []string, defaultsYaml string, files map[string]str
 	}
 	result.facts = string(factsJSON)
 	return result, nil
+}
+
+// evaluateTargetLocal evaluates a target local for the targets where it is not
+// known yet, on up to renderWorkers goroutines, as a target local may do
+// per-target work such as placing services on a switch. It returns the values
+// and errors by target (cty.NilVal and nil for a target where it is known).
+// Evaluating it for a target only reads the environment and the target locals
+// of that target; the caller stores the values.
+func (env *renderModelEnv) evaluateTargetLocal(a *hcl.Attribute) ([]cty.Value, []error) {
+	values := make([]cty.Value, len(env.base))
+	errs := make([]error, len(env.base))
+	forEachParallel(len(env.base), renderWorkers(), func(i int) {
+		if env.targetLocals[i][a.Name].IsWhollyKnown() {
+			return
+		}
+		v, diags := a.Expr.Value(env.ctx(env.target(i, a.Name), cty.NilVal))
+		if diags.HasErrors() {
+			errs[i] = diagsError(diags)
+			return
+		}
+		values[i] = v
+	})
+	return values, errs
+}
+
+// mergeRenderModelInput merges the input YAML documents and returns the merged
+// model without its `defaults` section, and that section merged on top of the
+// module's defaults (see renderModelDefaults).
+func mergeRenderModelInput(yamlStrings []string, defaultsYaml string) (map[string]any, map[string]any, error) {
+	docs, errs := decodeYamlStrings(yamlStrings)
+	merged := NewOrderedMap(0)
+	for i, decoded := range docs {
+		if err := errs[i]; err != nil {
+			return nil, nil, fmt.Errorf("decoding YAML string %d: %w", i, err)
+		}
+		if decoded != nil {
+			if _, err := MergeMaps(decoded, merged, true); err != nil {
+				return nil, nil, fmt.Errorf("merging YAML string %d: %w", i, err)
+			}
+		}
+	}
+	defaults, err := renderModelDefaults(defaultsYaml, merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged.Delete("defaults")
+	data, _ := orderedMapToPlainMap(merged).(map[string]any)
+	if data == nil {
+		data = map[string]any{}
+	}
+	return data, defaults, nil
+}
+
+// newRenderModelEnv returns the environment of the merged model and defaults,
+// with its targets, target locals and locals evaluated.
+func newRenderModelEnv(spec *renderModelSpec, files map[string]string, data, defaults map[string]any) (*renderModelEnv, error) {
+	env := &renderModelEnv{spec: spec, files: files}
+	var err error
+	if env.model, err = nativeToCty(data); err != nil {
+		return nil, err
+	}
+	if env.defaults, err = nativeToCty(defaults); err != nil {
+		return nil, err
+	}
+	if err := env.evaluate(); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// renderTargets renders every target (see renderTarget) and encodes its output
+// document as YAML, on up to workers goroutines, and returns the documents by
+// target name. Rendering a target only reads the environment, whose values
+// (cty values, parsed expressions and templates, functions) do not change
+// once evaluated; results are kept by target index, so that the result and
+// the errors, reported for all failing targets in target order, are the same
+// as of a serial render.
+func (env *renderModelEnv) renderTargets(workers int) (map[string]string, error) {
+	docs := make([]string, len(env.base))
+	errs := make([]error, len(env.base))
+	forEachParallel(len(env.base), workers, func(i int) {
+		doc, err := env.renderTarget(i)
+		if err != nil {
+			errs[i] = err
+			return
+		}
+		if docs[i], err = yamlEncode(doc); err != nil {
+			errs[i] = fmt.Errorf("encoding: %w", err)
+		}
+	})
+	targets := make(map[string]string, len(env.base))
+	var failed []string
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", env.keys[i], err))
+			continue
+		}
+		targets[env.keys[i]] = docs[i]
+	}
+	if len(failed) > 0 {
+		return nil, fmt.Errorf("rendering failed:\n%s", strings.Join(failed, "\n"))
+	}
+	return targets, nil
 }
 
 // renderTarget renders the templates of target i and returns its output

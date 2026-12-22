@@ -315,6 +315,13 @@ func parseTemplate(src, filename string) (*hclTemplate, error) {
 	cached.tmpl, cached.err = parseTemplateUncached(src, filename)
 
 	templateCache.Lock()
+	// Of concurrent parses of the same template (devices rendered in
+	// parallel), the first one cached is kept and used by all, as the device
+	// memo of set directives is keyed by the parsed expressions
+	if first, ok := templateCache.entries[key]; ok {
+		templateCache.Unlock()
+		return first.tmpl, first.err
+	}
 	if len(templateCache.entries) >= templateCacheLimit {
 		templateCache.entries = make(map[templateCacheKey]cachedTemplate)
 	}

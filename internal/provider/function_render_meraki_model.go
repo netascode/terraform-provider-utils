@@ -24,6 +24,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -236,25 +237,30 @@ func (r RenderMerakiModelFunction) Run(ctx context.Context, req function.RunRequ
 
 	// 4. Produce resolved output: apply templates again with !env tags resolved in
 	// variables, so that they can be used within strings (e.g. "Bearer ${token}"),
-	// then resolve remaining !env tags, strip nulls
-	// (skipped if the model contains no tags, as the result would be identical)
-	resolvedResult := rawResult
-	if containsYamlTags(model) {
-		resolvedResult, err = renderMerakiModel(model, fileTemplates, true)
+	// then resolve remaining !env tags, strip nulls. The second render is skipped
+	// if the model contains no tags, as the result would be identical. Without
+	// tags in the model and the result (file templates may add them), the
+	// resolved output is the raw output, which is reused.
+	modelTags := containsYamlTags(model)
+	resolvedDynamic := rawDynamic
+	if modelTags || (len(fileTemplates) > 0 && containsYamlTags(rawResult)) {
+		resolvedResult := rawResult
+		if modelTags {
+			resolvedResult, err = renderMerakiModel(model, fileTemplates, true)
+			if err != nil {
+				resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+funcErrorText(resolvedRenderError(err, model))))
+				return
+			}
+		}
+		resolvedNative, err := resolveYamlTags(resolvedResult)
 		if err != nil {
-			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error rendering Meraki model: "+funcErrorText(resolvedRenderError(err, model))))
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
 			return
 		}
-	}
-	resolvedNative, err := resolveYamlTags(resolvedResult)
-	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error resolving YAML tags: "+funcErrorText(err)))
-		return
-	}
-	resolvedDynamic, err := convertNativeToDynamic(ctx, stripNulls(resolvedNative))
-	if err != nil {
-		resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
-		return
+		if resolvedDynamic, err = convertNativeToDynamic(ctx, stripNulls(resolvedNative)); err != nil {
+			resp.Error = function.ConcatFuncErrors(resp.Error, function.NewFuncError("Error converting resolved result: "+funcErrorText(err)))
+			return
+		}
 	}
 
 	// 6. Produce defaults output (resolve !env tags of user defaults, strip nulls)
@@ -297,7 +303,7 @@ type merakiRenderContext struct {
 	fileTemplates    map[string]string
 	resolveVarTags   bool
 	// expressions memoizes parsed variable expressions
-	expressions merakiExpressionCache
+	expressions *merakiExpressionCache
 }
 
 // renderMerakiModel applies network and device templates to the merged model and
@@ -329,7 +335,7 @@ func renderMerakiModelContext(model map[string]any, fileTemplates map[string]str
 		deviceTemplates:  deviceTemplates,
 		fileTemplates:    fileTemplates,
 		resolveVarTags:   resolveVarTags,
-		expressions:      make(merakiExpressionCache),
+		expressions:      newMerakiExpressionCache(),
 	}
 
 	result := make(map[string]any, len(meraki))
@@ -340,6 +346,7 @@ func renderMerakiModelContext(model map[string]any, fileTemplates map[string]str
 		result[k] = deepCopy(v)
 	}
 	if domains, ok := meraki["domains"].([]any); ok {
+		var networks []merakiNetworkJob
 		renderedDomains := make([]any, len(domains))
 		for i, d := range domains {
 			domain := toMapStringAny(d)
@@ -347,11 +354,10 @@ func renderMerakiModelContext(model map[string]any, fileTemplates map[string]str
 				renderedDomains[i] = deepCopy(d)
 				continue
 			}
-			rendered, err := renderMerakiDomain(rctx, domain)
-			if err != nil {
-				return nil, nil, fmt.Errorf("domain %q: %w", getStringVal(domain, "name", ""), err)
-			}
-			renderedDomains[i] = rendered
+			renderedDomains[i] = renderMerakiDomain(domain, &networks)
+		}
+		if err := renderMerakiNetworks(rctx, networks); err != nil {
+			return nil, nil, err
 		}
 		result["domains"] = renderedDomains
 	}
@@ -365,6 +371,10 @@ func renderMerakiModelContext(model map[string]any, fileTemplates map[string]str
 // other template errors (e.g. an undefined variable).
 type merakiTemplateSet struct {
 	templates map[string]map[string]any
+	// mu guards the memoized results below, as networks are rendered
+	// concurrently (see renderMerakiModelContext); they are computed without
+	// holding it, and the result stored first is kept (see cacheStore)
+	mu sync.Mutex
 	// precedence maps a template name to its precedence list: the template
 	// itself followed by the templates it inherits from, highest precedence first
 	precedence map[string][]string
@@ -487,7 +497,7 @@ func withoutTemplateAttributes(config map[string]any) (map[string]any, bool) {
 // returned.
 func (s *merakiTemplateSet) expand(names []string) (*merakiExpansion, error) {
 	key := strings.Join(names, "\x00")
-	if e, ok := s.expansions[key]; ok {
+	if e, ok := cacheLoad(&s.mu, &s.expansions, key); ok {
 		return e, nil
 	}
 	precedence, err := s.linearize(names, nil, "")
@@ -499,8 +509,7 @@ func (s *merakiTemplateSet) expand(names []string) (*merakiExpansion, error) {
 	for _, name := range order {
 		e.families[name] = s.family(name, order)
 	}
-	s.expansions[key] = e
-	return e, nil
+	return cacheStore(&s.mu, &s.expansions, key, e), nil
 }
 
 // family returns the family of a template among the applied templates, in
@@ -517,6 +526,8 @@ func (s *merakiTemplateSet) family(name string, applied []string) []string {
 	// The templates composed with name: those its descendants (itself
 	// included) inherit from, i.e. its ancestors, its descendants and the
 	// siblings a descendant inherits from as well
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	members := make(map[string]bool)
 	for _, other := range applied {
 		if slices.Contains(s.precedence[other], name) {
@@ -540,19 +551,19 @@ func (s *merakiTemplateSet) family(name string, applied []string) []string {
 // shared, so it must not be modified.
 func (s *merakiTemplateSet) familyDefaults(family []string) (map[string]any, error) {
 	key := strings.Join(family, "\x00")
-	if c, ok := s.defaults[key]; ok {
+	if c, ok := cacheLoad(&s.mu, &s.defaults, key); ok {
 		return c.vars, c.err
 	}
 	vars, err := s.defaultVariables(family)
-	s.defaults[key] = &cachedVariables{vars: vars, err: err}
-	return vars, err
+	c := cacheStore(&s.mu, &s.defaults, key, &cachedVariables{vars: vars, err: err})
+	return c.vars, c.err
 }
 
 // precedenceOf returns the precedence list of the named template (see
 // merakiTemplateSet.precedence). stack holds the templates currently being
 // resolved, to detect cycles.
 func (s *merakiTemplateSet) precedenceOf(name string, stack []string) ([]string, error) {
-	if p, ok := s.precedence[name]; ok {
+	if p, ok := cacheLoad(&s.mu, &s.precedence, name); ok {
 		return p, nil
 	}
 	for i, n := range stack {
@@ -575,9 +586,7 @@ func (s *merakiTemplateSet) precedenceOf(name string, stack []string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	p := append([]string{name}, parents...)
-	s.precedence[name] = p
-	return p, nil
+	return cacheStore(&s.mu, &s.precedence, name, append([]string{name}, parents...)), nil
 }
 
 // linearize returns the C3 linearization of the given template references
@@ -825,14 +834,26 @@ func quoteJoin(items []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func renderMerakiDomain(rctx *merakiRenderContext, domain map[string]any) (map[string]any, error) {
+// merakiNetworkJob is a network to render (see renderMerakiNetworks): its
+// rendered network goes to networks[index], the rendered networks of its
+// organization.
+type merakiNetworkJob struct {
+	domain, organization string // names, for errors
+	network              map[string]any
+	networks             []any
+	index                int
+}
+
+// renderMerakiDomain returns a domain with its organizations (see
+// renderMerakiOrganization), whose networks are added to jobs to be rendered.
+func renderMerakiDomain(domain map[string]any, jobs *[]merakiNetworkJob) map[string]any {
 	result := copyWithout(domain, "organizations")
 	organizations, ok := domain["organizations"].([]any)
 	if !ok {
 		if v, exists := domain["organizations"]; exists {
 			result["organizations"] = deepCopy(v)
 		}
-		return result, nil
+		return result
 	}
 	renderedOrgs := make([]any, len(organizations))
 	for i, o := range organizations {
@@ -841,24 +862,22 @@ func renderMerakiDomain(rctx *merakiRenderContext, domain map[string]any) (map[s
 			renderedOrgs[i] = deepCopy(o)
 			continue
 		}
-		rendered, err := renderMerakiOrganization(rctx, org)
-		if err != nil {
-			return nil, fmt.Errorf("organization %q: %w", getStringVal(org, "name", ""), err)
-		}
-		renderedOrgs[i] = rendered
+		renderedOrgs[i] = renderMerakiOrganization(getStringVal(domain, "name", ""), org, jobs)
 	}
 	result["organizations"] = renderedOrgs
-	return result, nil
+	return result
 }
 
-func renderMerakiOrganization(rctx *merakiRenderContext, org map[string]any) (map[string]any, error) {
+// renderMerakiOrganization returns an organization whose networks are added
+// to jobs to be rendered; networks that are not maps are copied.
+func renderMerakiOrganization(domain string, org map[string]any, jobs *[]merakiNetworkJob) map[string]any {
 	result := copyWithout(org, "networks")
 	networks, ok := org["networks"].([]any)
 	if !ok {
 		if v, exists := org["networks"]; exists {
 			result["networks"] = deepCopy(v)
 		}
-		return result, nil
+		return result
 	}
 	renderedNetworks := make([]any, len(networks))
 	for i, n := range networks {
@@ -867,14 +886,39 @@ func renderMerakiOrganization(rctx *merakiRenderContext, org map[string]any) (ma
 			renderedNetworks[i] = deepCopy(n)
 			continue
 		}
-		rendered, err := renderMerakiNetwork(rctx, network)
-		if err != nil {
-			return nil, fmt.Errorf("network %q: %w", getStringVal(network, "name", ""), err)
-		}
-		renderedNetworks[i] = rendered
+		*jobs = append(*jobs, merakiNetworkJob{
+			domain:       domain,
+			organization: getStringVal(org, "name", ""),
+			network:      network,
+			networks:     renderedNetworks,
+			index:        i,
+		})
 	}
 	result["networks"] = renderedNetworks
-	return result, nil
+	return result
+}
+
+// renderMerakiNetworks renders the networks (see renderMerakiNetwork) of all
+// domains and organizations on up to renderWorkers goroutines, as a model
+// may have thousands of networks. Rendering a network only reads the render
+// context, except for its caches, which are safe for concurrent use (see
+// merakiTemplateSet and merakiExpressionCache); the devices of a network,
+// which share its scopes, are rendered with it. Errors are kept by network,
+// so that the error, of the first failing network in model order, is the
+// same as of a serial render.
+func renderMerakiNetworks(rctx *merakiRenderContext, jobs []merakiNetworkJob) error {
+	errs := make([]error, len(jobs))
+	forEachParallel(len(jobs), renderWorkers(), func(i int) {
+		job := jobs[i]
+		job.networks[job.index], errs[i] = renderMerakiNetwork(rctx, job.network)
+	})
+	for i, err := range errs {
+		if err != nil {
+			job := jobs[i]
+			return fmt.Errorf("domain %q: organization %q: network %q: %w", job.domain, job.organization, getStringVal(job.network, "name", ""), err)
+		}
+	}
+	return nil
 }
 
 func renderMerakiNetwork(rctx *merakiRenderContext, network map[string]any) (map[string]any, error) {

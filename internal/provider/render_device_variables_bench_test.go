@@ -29,7 +29,7 @@ import (
 // with shallow and deep merged variables, and with and without template
 // defaults (for comparisons with earlier versions). With schemas, the templates
 // declare every variable they use (earlier versions ignore the schemas).
-func benchmarkVariablesModel(b *testing.B, devices, groups int, schemas bool) map[string]any {
+func benchmarkVariablesModel(b testing.TB, devices, groups int, schemas bool) map[string]any {
 	b.Helper()
 	schema := func(s string) string {
 		if !schemas {

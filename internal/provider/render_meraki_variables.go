@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -208,11 +209,19 @@ type merakiVariableExpression struct {
 }
 
 // merakiExpressionCache memoizes parsed variable expressions by their source,
-// as many networks and devices share the same template defaults.
-type merakiExpressionCache map[string]*merakiVariableExpression
+// as many networks and devices share the same template defaults. It is shared
+// by the networks rendered concurrently.
+type merakiExpressionCache struct {
+	mu          sync.Mutex
+	expressions map[string]*merakiVariableExpression
+}
 
-func (c merakiExpressionCache) parse(src string) *merakiVariableExpression {
-	if e, ok := c[src]; ok {
+func newMerakiExpressionCache() *merakiExpressionCache {
+	return &merakiExpressionCache{expressions: make(map[string]*merakiVariableExpression)}
+}
+
+func (c *merakiExpressionCache) parse(src string) *merakiVariableExpression {
+	if e, ok := cacheLoad(&c.mu, &c.expressions, src); ok {
 		return e
 	}
 	e := &merakiVariableExpression{}
@@ -228,8 +237,7 @@ func (c merakiExpressionCache) parse(src string) *merakiVariableExpression {
 			e.roots = appendUniqueStrings(e.roots, seen, ref[0].(string))
 		}
 	}
-	c[src] = e
-	return e
+	return cacheStore(&c.mu, &c.expressions, src, e)
 }
 
 // staticTraversalPath returns the root name and the following attribute names
@@ -308,7 +316,7 @@ func formatMerakiVariablePath(path []any) string {
 // literal `${` and `%{`. Evaluation errors and cycles are returned at once,
 // one per failing expression (expressions depending on a failing one are not
 // reported).
-func evaluateMerakiVariables(vars map[string]any, cache merakiExpressionCache, resolve bool) (map[string]any, bool, error) {
+func evaluateMerakiVariables(vars map[string]any, cache *merakiExpressionCache, resolve bool) (map[string]any, bool, error) {
 	markedValue, found := markMerakiVariables(vars)
 	if !found {
 		if resolve {
@@ -329,7 +337,7 @@ func evaluateMerakiVariables(vars map[string]any, cache merakiExpressionCache, r
 // evaluateMarkedMerakiVariables evaluates the marked expressions and deferred
 // merges within vars in place (see evaluateMerakiVariables). Values that are
 // not marked are not evaluated, also if they contain `${` or `%{`.
-func evaluateMarkedMerakiVariables(vars map[string]any, cache merakiExpressionCache) error {
+func evaluateMarkedMerakiVariables(vars map[string]any, cache *merakiExpressionCache) error {
 	e := &merakiEvaluator{root: vars, cache: cache}
 	e.evaluate(nil)
 	if len(e.errs) > 0 {
@@ -342,7 +350,7 @@ func evaluateMarkedMerakiVariables(vars map[string]any, cache merakiExpressionCa
 // variables tree in place.
 type merakiEvaluator struct {
 	root  map[string]any
-	cache merakiExpressionCache
+	cache *merakiExpressionCache
 	errs  []error
 }
 

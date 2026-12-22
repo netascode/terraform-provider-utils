@@ -90,29 +90,26 @@ func (d *yamlMergeDataSource) Read(ctx context.Context, req datasource.ReadReque
 
 	merged := NewOrderedMap(0)
 	merger := newListMerger(merged, config.MergeListItems.ValueBool())
-	for i, input := range config.Input {
-		decoded, err := yamlDecode(input)
-		if err != nil {
+	for i, doc := range decodeYamlMergeInputs(config.Input) {
+		if doc.decodeErr != nil {
 			resp.Diagnostics.AddError(
 				"Error reading YAML string",
-				fmt.Sprintf("Error reading YAML string: %s", err),
+				fmt.Sprintf("Error reading YAML string: %s", doc.decodeErr),
 			)
 			return
 		}
-		if decoded == nil {
+		if doc.resolveErr != nil {
+			resp.Diagnostics.AddError(
+				"Error resolving YAML tags",
+				fmt.Sprintf("Error resolving YAML tags: %s", doc.resolveErr),
+			)
+			return
+		}
+		if doc.value == nil {
 			continue
 		}
 
-		resolved, err := resolveYamlTags(decoded)
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"Error resolving YAML tags",
-				fmt.Sprintf("Error resolving YAML tags: %s", err),
-			)
-			return
-		}
-
-		data, ok := resolved.(*OrderedMap)
+		data, ok := doc.value.(*OrderedMap)
 		if !ok {
 			resp.Diagnostics.AddError(
 				"Error reading YAML string",
