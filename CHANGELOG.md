@@ -1,4 +1,4 @@
-## Unreleased
+## 2.9.0
 
 - Improve `render_device_configs` performance for fully rendered models: devices with only their configuration (no templates, variables, device groups or global) skip the render pipeline, and the `resolved` output reuses the `raw` output when there are no `!env` tags
 - Improve `render_device_configs` performance: `set` directives whose expression only uses `GLOBAL`, `DEVICES`, `DEVICE`, `ITEMS` and other such `set` directives are evaluated once per device instead of once per template, template instance item, CLI template and template value
